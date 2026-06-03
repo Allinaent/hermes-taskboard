@@ -3,6 +3,12 @@
 All notable changes are tracked here, grouped by date.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## 2026-06-03 — v0.5.2
+
+### Bug fix
+
+- **Mobile: ⚙ dropdown menu not responding to taps** — the topbar had `overflow: hidden` which clipped the absolutely-positioned dropdown. Changed to `overflow: visible`.
+
 ## 2026-05-27 — v0.5.1
 
 ### Bug fix
