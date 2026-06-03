@@ -8,7 +8,7 @@
 @media (max-width: 767px) {
   /* ---- Topbar ---- */
   /* Force single line, shrink title text, hide verbose button labels. */
-  .topbar { padding: 8px 10px; gap: 4px; flex-wrap: nowrap; overflow: hidden; }
+  .topbar { padding: 8px 10px; gap: 4px; flex-wrap: nowrap; overflow: visible; }
   .topbar h1 { font-size: 15px; min-width: 0; flex-shrink: 1; }
   .topbar .topbar-title {
     overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
