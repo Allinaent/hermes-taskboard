@@ -1,4 +1,3 @@
-# syntax=docker/dockerfile:1.6
 # Build a static Go binary, then package it in alpine with a small
 # entrypoint script so bind-mounted /data works regardless of its host
 # ownership. The previous distroless layout required operators to
