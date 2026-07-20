@@ -403,6 +403,49 @@ body.dragging-active .chat-sidebar .sidebar-chevron { display: none; }
 }
 .jump-menu-popover button:hover { background: var(--bg-elev-2); color: var(--accent); }
 
+/* ---------- Move-to-status dropdown ---------- */
+.move-menu { position: relative; display: inline-block; }
+.move-menu.inline { display: inline-flex; align-items: center; }
+.move-menu-toggle {
+  display: inline-flex; align-items: center; gap: 4px;
+  background: var(--bg-elev-2);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: 4px 10px;
+  font-size: 12px;
+  color: var(--text);
+  cursor: pointer;
+  transition: background 0.15s, border-color 0.15s;
+  white-space: nowrap;
+}
+.move-menu-toggle:hover { border-color: var(--accent); background: color-mix(in srgb, var(--accent) 10%, transparent); }
+.move-menu.open .move-menu-toggle { border-color: var(--accent); }
+.move-menu-icon { font-size: 14px; }
+.move-menu-popover {
+  position: absolute;
+  top: calc(100% + 4px); left: 0;
+  background: var(--bg-elev);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  box-shadow: 0 6px 20px rgba(0,0,0,0.35);
+  padding: 4px;
+  min-width: 130px;
+  z-index: 40;
+  display: flex; flex-direction: column;
+}
+.move-menu-item {
+  background: transparent;
+  border: none;
+  color: var(--text);
+  text-align: left;
+  padding: 7px 12px;
+  border-radius: 4px;
+  cursor: pointer;
+  font-size: 13px;
+  white-space: nowrap;
+}
+.move-menu-item:hover { background: var(--bg-elev-2); color: var(--accent); }
+
 /* Jump-to-bottom floating icon sits on the top-right of the modal body,
    anchored to the modal container so it stays put as the body scrolls.
    Auto-hides when already at the bottom via the .hidden class. */
@@ -704,6 +747,21 @@ body.dragging-active .chat-sidebar .sidebar-chevron { display: none; }
 .es-bubble pre { background: var(--code-bg); padding: 8px 10px; border-radius: 6px; overflow-x: auto; font-size: 12.5px; }
 .es-bubble code { background: var(--code-bg); padding: 1px 4px; border-radius: 3px; font-size: 0.92em; }
 .es-bubble img { max-width: 100%; border-radius: 6px; margin: 6px 0; }
+/* External-link icon appended after <a> tags rendered by the markdown
+   renderer. Small superscript arrow that opens the URL in a new tab. */
+.es-url-external {
+  display: inline-block;
+  font-size: 10px;
+  line-height: 1;
+  vertical-align: super;
+  margin-left: 2px;
+  color: var(--text-muted);
+  text-decoration: none;
+  cursor: pointer;
+  transition: color 0.12s;
+  opacity: 0.7;
+}
+.es-url-external:hover { color: var(--accent); opacity: 1; }
 
 .es-tool { border: 1px solid var(--border); background: var(--bg-elev-2); border-radius: 8px; }
 .es-tool-head { display: flex; align-items: center; gap: 8px; padding: 6px 10px; cursor: pointer; font-size: 13px; }

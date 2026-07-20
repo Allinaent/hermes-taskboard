@@ -20,6 +20,8 @@ export function createDragController(opts) {
 
   function start(event, taskId, sourceEl) {
     if (event.button !== 0) return; // left button only
+    // Mobile: disable drag entirely so the page scrolls normally.
+    if (window.innerWidth < 768) return;
     // Don't start a drag if the pointerdown originated on a control.
     if (event.target.closest('button, input, textarea, select, a')) return;
 

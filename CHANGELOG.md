@@ -3,7 +3,25 @@
 All notable changes are tracked here, grouped by date.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
-## 2026-06-03 — v0.5.2
+## 2026-07-20 — v0.5.3
+
+### Mobile UX improvements
+
+- **Disable drag on mobile** — card dragging is now fully disabled on viewports below 768 px. `touch-action` restored to `auto` so the page scrolls normally; no more scroll/drag conflicts on phones.
+- **"Move to…" dropdown** — both TaskModal and ChatWorkspace headers now include a ⇄ status dropdown that lists all legal target statuses (mirroring the backend `validTransitions` map). This lets mobile users move tasks between Draft / Plan / Execute / Verify / Done / Archive without dragging.
+- **Column expansion preserved** — removed the Column watcher that auto-collapsed expanded card lists whenever the task array changed (SSE refresh, drag, state transition). Once a user clicks "Show more", the list stays open.
+- **URL external-link icon** — the event stream `render()` method now post-processes rendered markdown to append a small ↗ superscript icon after every `<a>` tag with an `http(s)` URL. Bare (un-linked) URLs are also auto-detected and wrapped. Clicking the icon opens the URL in a new tab, making it easy to view or download files on mobile.
+
+### Files changed
+
+- `drag.js` — `start()` early-returns when `window.innerWidth < 768`.
+- `responsive.css` — mobile `.card` / `.sidebar-task-item` override: `touch-action: auto; cursor: pointer`.
+- `app.js` — added `VALID_TRANSITIONS` constant, move-menu UI in `TaskModal` + `ChatWorkspace`, removed `Column` tasks watcher.
+- `app.css` — `.move-menu-*` dropdown styles, `.es-url-external` icon styles.
+- `event-stream.js` — `render()` post-processing for URL detection + icon injection.
+- `en.json` / `zh-CN.json` — added `action.move_to` translation key.
+
+
 
 ### Bug fix
 

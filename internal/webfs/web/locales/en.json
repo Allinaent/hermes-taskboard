@@ -50,6 +50,7 @@
   "action.delete_attempt": "Delete attempt",
   "action.toggle_theme": "Toggle theme",
   "action.toggle_lang": "Toggle language",
+  "action.move_to": "Move to…",
   "field.title": "Title",
   "field.description": "Description",
   "field.priority": "Priority",

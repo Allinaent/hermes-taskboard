@@ -65,7 +65,9 @@
      users scroll the column, the column has 18 px horizontal padding and
      each card has 14 px bottom margin — those gutters are scrollable
      (touch-action: auto inherited). */
-  .card { padding: 12px; margin-bottom: 14px; -webkit-touch-callout: none; user-select: none; }
+  .card { padding: 12px; margin-bottom: 14px; -webkit-touch-callout: none; user-select: none;
+    touch-action: auto; cursor: pointer; }
+  .sidebar-task-item { touch-action: auto; cursor: pointer; }
   .card-title { font-size: 15px; }
 
   /* ---- Modal ---- */

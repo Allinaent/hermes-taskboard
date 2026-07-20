@@ -50,6 +50,7 @@
   "action.delete_attempt": "删除尝试",
   "action.toggle_theme": "切换主题",
   "action.toggle_lang": "切换语言",
+  "action.move_to": "移至…",
   "field.title": "标题",
   "field.description": "描述",
   "field.priority": "优先级",

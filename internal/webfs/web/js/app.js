@@ -35,6 +35,17 @@ const { createApp, reactive, ref, computed, watch } = Vue;
 
 const COLUMNS = ['draft', 'plan', 'execute', 'verify', 'done', 'archive'];
 
+// Frontend mirror of board.go validTransitions — used by the "Move to"
+// dropdown so only legal targets are shown.
+const VALID_TRANSITIONS = {
+  draft:   ['plan', 'execute', 'archive'],
+  plan:    ['execute', 'draft', 'archive'],
+  execute: ['verify', 'archive'],
+  verify:  ['done', 'execute', 'archive'],
+  done:    ['archive', 'verify', 'execute'],
+  archive: ['draft', 'plan', 'execute', 'verify', 'done'],
+};
+
 // ---------------- Global store ----------------
 
 const state = reactive({
@@ -240,11 +251,8 @@ const Column = {
       return this.tasks.length - 10;
     },
   },
-  watch: {
-    // Reset expanded when column contents change so a fresh collapse
-    // applies after drag-and-drop or task creation.
-    tasks() { this.expanded = false; },
-  },
+  // No watcher on tasks — once the user expands a column, it stays
+  // expanded regardless of SSE-driven task list refreshes or drags.
   template: `
     <div class="column" :data-status="status">
       <div class="column-header">
@@ -620,6 +628,7 @@ const TaskModal = {
       // when closed; toggled by the small chevron, dismissed by
       // any outside click (see _onJumpDocClick handler below).
       jumpOpen: false,
+      moveMenuOpen: false,
     };
   },
   watch: {
@@ -645,17 +654,22 @@ const TaskModal = {
         this.attempts[idx].state = newState;
       }
     });
-    // Click-outside dismissal for the header jump-to-section menu.
-    this._onJumpDocClick = (e) => {
-      if (!this.jumpOpen) return;
-      const root = this.$refs.jumpMenu;
-      if (root && !root.contains(e.target)) this.jumpOpen = false;
+    // Click-outside dismissal for the header jump-to-section menu and move menu.
+    this._onDocClick = (e) => {
+      if (this.jumpOpen) {
+        const root = this.$refs.jumpMenu;
+        if (root && !root.contains(e.target)) this.jumpOpen = false;
+      }
+      if (this.moveMenuOpen) {
+        const mm = this.$refs.moveMenu;
+        if (mm && !mm.contains(e.target)) this.moveMenuOpen = false;
+      }
     };
-    document.addEventListener('click', this._onJumpDocClick);
+    document.addEventListener('click', this._onDocClick);
   },
   beforeUnmount() {
     if (this._unsubBoard) { this._unsubBoard(); this._unsubBoard = null; }
-    if (this._onJumpDocClick) document.removeEventListener('click', this._onJumpDocClick);
+    if (this._onDocClick) document.removeEventListener('click', this._onDocClick);
   },
   computed: {
     profileForSelected() {
@@ -665,6 +679,10 @@ const TaskModal = {
       return s.profile || 'hermes-agent';
     },
     isArchive() { return this.task && this.task.status === 'archive'; },
+    moveTargets() {
+      if (!this.task) return [];
+      return VALID_TRANSITIONS[this.task.status] || [];
+    },
     canStartFirst() {
       // Gate for the ▶ 立即执行 button on a task with zero attempts.
       // Mirrors the always-available "+ new attempt" button that shows
@@ -694,6 +712,20 @@ const TaskModal = {
         <div class="modal-header">
           <h2>{{ task ? task.title : '…' }}</h2>
           <div class="modal-header-actions">
+            <!-- Move-to-status dropdown -->
+            <div v-if="task && !editing" ref="moveMenu" class="move-menu" :class="{ open: moveMenuOpen }">
+              <button class="move-menu-toggle" @click.stop="moveMenuOpen = !moveMenuOpen"
+                      :title="$t('action.move_to')">
+                <span class="move-menu-icon">⇄</span>
+                <span class="move-menu-label">{{ $t('col.' + task.status) }}</span>
+              </button>
+              <div v-if="moveMenuOpen" class="move-menu-popover">
+                <button v-for="s in moveTargets" :key="s" @click="moveTask(s)"
+                        class="move-menu-item">
+                  {{ $t('col.' + s) }}
+                </button>
+              </div>
+            </div>
             <button v-if="task && !editing" class="modal-edit-btn" @click="editing = true">
               <span class="modal-edit-icon">✎</span>
               <span class="modal-edit-label">{{ $t('action.edit') }}</span>
@@ -1111,6 +1143,21 @@ const TaskModal = {
         this.$emit('refresh');
         toast(t('toast.saved'));
       } catch (e) { toast(t('toast.error', { err: e.message }), 'error'); }
+    },
+    async moveTask(toStatus) {
+      this.moveMenuOpen = false;
+      try {
+        await api('/api/tasks/' + this.taskId + '/transition', { method: 'POST', body: { to: toStatus, reason: 'move_menu' } });
+        await this.load();
+        this.$emit('refresh');
+        await refreshTasks();
+      } catch (e) {
+        if (e.body && e.body.code === 'concurrency_limit') {
+          toast(t('toast.concurrency_limit', { level: e.body.level }), 'warning');
+        } else {
+          toast(t('toast.error', { err: e.message }), 'error');
+        }
+      }
     },
     async del() {
       try {
@@ -1903,6 +1950,7 @@ const ChatWorkspace = {
       attemptsHasMore: false,
       _loadSeq: 0,
       reconnectAskedFor: null,
+      moveMenuOpen: false,
     };
   },
   watch: {
@@ -1920,9 +1968,18 @@ const ChatWorkspace = {
         this.attempts[idx].state = newState;
       }
     });
+    // Click-outside dismissal for the move menu.
+    this._onDocClick = (e) => {
+      if (this.moveMenuOpen) {
+        const mm = this.$refs.moveMenu;
+        if (mm && !mm.contains(e.target)) this.moveMenuOpen = false;
+      }
+    };
+    document.addEventListener('click', this._onDocClick);
   },
   beforeUnmount() {
     if (this._unsubBoard) { this._unsubBoard(); this._unsubBoard = null; }
+    if (this._onDocClick) document.removeEventListener('click', this._onDocClick);
   },
   computed: {
     currentAttempt() {
@@ -1937,6 +1994,10 @@ const ChatWorkspace = {
     },
     canStartFirst() { return !!this.task; },
     isArchive() { return this.task && this.task.status === 'archive'; },
+    moveTargets() {
+      if (!this.task) return [];
+      return VALID_TRANSITIONS[this.task.status] || [];
+    },
   },
   template: `
     <div class="chat-workspace">
@@ -1944,7 +2005,19 @@ const ChatWorkspace = {
         <!-- Collapsible task header -->
         <div class="chat-task-header">
           <div class="chat-task-summary" @click="headerExpanded = !headerExpanded">
-            <span class="status-badge" :class="task.status">{{ $t('col.' + task.status) }}</span>
+            <div ref="moveMenu" class="move-menu inline" :class="{ open: moveMenuOpen }">
+              <button class="move-menu-toggle small" @click.stop="moveMenuOpen = !moveMenuOpen"
+                      :title="$t('action.move_to')">
+                <span class="move-menu-icon">⇄</span>
+                <span class="move-menu-label">{{ $t('col.' + task.status) }}</span>
+              </button>
+              <div v-if="moveMenuOpen" class="move-menu-popover">
+                <button v-for="s in moveTargets" :key="s" @click.stop="moveTask(s)"
+                        class="move-menu-item">
+                  {{ $t('col.' + s) }}
+                </button>
+              </div>
+            </div>
             <span class="chat-task-title">{{ task.title }}</span>
             <span class="priority-badge" :class="'p' + task.priority">P{{ task.priority }}</span>
             <span v-if="task.active_attempts" class="attempt-badge running">▶ {{ task.active_attempts }}</span>
@@ -2142,6 +2215,20 @@ const ChatWorkspace = {
         this.$root.doRefresh();
         toast(t('toast.saved'));
       } catch (e) { toast(t('toast.error', { err: e.message }), 'error'); }
+    },
+    async moveTask(toStatus) {
+      this.moveMenuOpen = false;
+      try {
+        await api('/api/tasks/' + this.taskId + '/transition', { method: 'POST', body: { to: toStatus, reason: 'move_menu' } });
+        await this.load();
+        this.$root.doRefresh();
+      } catch (e) {
+        if (e.body && e.body.code === 'concurrency_limit') {
+          toast(t('toast.concurrency_limit', { level: e.body.level }), 'warning');
+        } else {
+          toast(t('toast.error', { err: e.message }), 'error');
+        }
+      }
     },
     async del() {
       try {
