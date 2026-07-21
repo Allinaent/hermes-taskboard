@@ -402,6 +402,15 @@ body.dragging-active .chat-sidebar .sidebar-chevron { display: none; }
   font-size: 13px;
 }
 .jump-menu-popover button:hover { background: var(--bg-elev-2); color: var(--accent); }
+.jump-menu-divider { height: 1px; background: var(--border); margin: 4px 0; }
+.jump-menu-section-label {
+  font-size: 10px; text-transform: uppercase; letter-spacing: 0.5px;
+  color: var(--text-muted); padding: 4px 12px 2px; user-select: none;
+}
+/* Chat chevron dropdown reuses jump-menu styles */
+.chat-chevron-menu { display: inline-flex; align-items: center; }
+.chat-chevron-btn { padding: 2px 6px; font-size: 12px; min-width: auto; min-height: auto; }
+.chat-chevron-menu .jump-menu-popover { top: calc(100% + 2px); right: 0; left: auto; }
 
 /* ---------- Move-to-status dropdown ---------- */
 .move-menu { position: relative; display: inline-block; }

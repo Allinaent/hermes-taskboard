@@ -3,6 +3,13 @@
 All notable changes are tracked here, grouped by date.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## 2026-07-21 — v0.5.4
+
+### UI refinements
+
+- **Move-to-status merged into dropdown** — the standalone ⇄ status button has been removed from both TaskModal and ChatWorkspace headers. Status transition options now appear inside the existing ▼ dropdown menus (jump-to-section in TaskModal, chevron in ChatWorkspace), keeping the header cleaner.
+- **Mobile button overlap fix** — the floating "+" FAB is now positioned above the chat input bar (`bottom: 70px`) and sized down to 48 px. The ▶ continue/retry button is shifted left (`right: 68px`) to avoid collision with the FAB. No more overlapping buttons on mobile.
+
 ## 2026-07-20 — v0.5.3
 
 ### Mobile UX improvements

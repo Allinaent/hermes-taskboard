@@ -148,9 +148,9 @@
   /* ---- FAB ---- */
   .new-task-fab {
     position: fixed;
-    right: 16px; bottom: calc(16px + env(safe-area-inset-bottom, 0px));
-    width: 56px; height: 56px; border-radius: 50%;
-    font-size: 26px; line-height: 1; padding: 0;
+    right: 12px; bottom: calc(70px + env(safe-area-inset-bottom, 0px));
+    width: 48px; height: 48px; border-radius: 50%;
+    font-size: 24px; line-height: 1; padding: 0;
     box-shadow: 0 4px 14px rgba(0,0,0,0.35);
     z-index: 50;
   }
@@ -167,6 +167,9 @@
   .chat-input-area .input-bar { flex-wrap: nowrap; gap: 6px; align-items: flex-end; }
   .chat-input-area .message-input { flex: 1; min-width: 0; font-size: 16px; min-height: 40px; }
   .chat-input-area button { flex-shrink: 0; min-height: 40px; padding: 8px 12px; font-size: 14px; }
+
+  /* Continue/retry FAB: shift left so it doesn't collide with new-task FAB */
+  .es-continue-fab { right: 68px; bottom: 8px; }
 }
 
 /* Hide mobile-only floating controls above the mobile breakpoint. */

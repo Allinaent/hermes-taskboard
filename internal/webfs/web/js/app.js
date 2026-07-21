@@ -712,20 +712,7 @@ const TaskModal = {
         <div class="modal-header">
           <h2>{{ task ? task.title : '…' }}</h2>
           <div class="modal-header-actions">
-            <!-- Move-to-status dropdown -->
-            <div v-if="task && !editing" ref="moveMenu" class="move-menu" :class="{ open: moveMenuOpen }">
-              <button class="move-menu-toggle" @click.stop="moveMenuOpen = !moveMenuOpen"
-                      :title="$t('action.move_to')">
-                <span class="move-menu-icon">⇄</span>
-                <span class="move-menu-label">{{ $t('col.' + task.status) }}</span>
-              </button>
-              <div v-if="moveMenuOpen" class="move-menu-popover">
-                <button v-for="s in moveTargets" :key="s" @click="moveTask(s)"
-                        class="move-menu-item">
-                  {{ $t('col.' + s) }}
-                </button>
-              </div>
-            </div>
+
             <button v-if="task && !editing" class="modal-edit-btn" @click="editing = true">
               <span class="modal-edit-icon">✎</span>
               <span class="modal-edit-label">{{ $t('action.edit') }}</span>
@@ -760,6 +747,11 @@ const TaskModal = {
                 <button @click="jumpTo('schedule')">{{ $t('jump.schedule') }}</button>
                 <button @click="jumpTo('attempts')">{{ $t('jump.attempts') }}</button>
                 <button @click="jumpTo('log')">{{ $t('jump.log') }}</button>
+                <div v-if="moveTargets.length" class="jump-menu-divider"></div>
+                <div v-if="moveTargets.length" class="jump-menu-section-label">{{ $t('action.move_to') }}</div>
+                <button v-for="s in moveTargets" :key="s" @click="moveTaskFromJump(s)" class="move-menu-item">
+                  ⇄ {{ $t('col.' + s) }}
+                </button>
               </div>
             </div>
             <button class="ghost fullscreen-toggle" :class="{ active: fullscreen }"
@@ -1143,6 +1135,10 @@ const TaskModal = {
         this.$emit('refresh');
         toast(t('toast.saved'));
       } catch (e) { toast(t('toast.error', { err: e.message }), 'error'); }
+    },
+    async moveTaskFromJump(toStatus) {
+      this.jumpOpen = false;
+      return this.moveTask(toStatus);
     },
     async moveTask(toStatus) {
       this.moveMenuOpen = false;
@@ -2005,23 +2001,21 @@ const ChatWorkspace = {
         <!-- Collapsible task header -->
         <div class="chat-task-header">
           <div class="chat-task-summary" @click="headerExpanded = !headerExpanded">
-            <div ref="moveMenu" class="move-menu inline" :class="{ open: moveMenuOpen }">
-              <button class="move-menu-toggle small" @click.stop="moveMenuOpen = !moveMenuOpen"
-                      :title="$t('action.move_to')">
-                <span class="move-menu-icon">⇄</span>
-                <span class="move-menu-label">{{ $t('col.' + task.status) }}</span>
-              </button>
-              <div v-if="moveMenuOpen" class="move-menu-popover">
-                <button v-for="s in moveTargets" :key="s" @click.stop="moveTask(s)"
-                        class="move-menu-item">
-                  {{ $t('col.' + s) }}
-                </button>
-              </div>
-            </div>
+            <span class="status-badge" :class="task.status">{{ $t('col.' + task.status) }}</span>
             <span class="chat-task-title">{{ task.title }}</span>
             <span class="priority-badge" :class="'p' + task.priority">P{{ task.priority }}</span>
             <span v-if="task.active_attempts" class="attempt-badge running">▶ {{ task.active_attempts }}</span>
-            <span class="chat-chevron">{{ headerExpanded ? '▲' : '▼' }}</span>
+            <div ref="moveMenu" class="jump-menu chat-chevron-menu" :class="{ open: moveMenuOpen }">
+              <button class="ghost jump-toggle chat-chevron-btn" @click.stop="moveMenuOpen = !moveMenuOpen">
+                <span>{{ moveMenuOpen ? '▲' : '▼' }}</span>
+              </button>
+              <div v-if="moveMenuOpen" class="jump-menu-popover">
+                <div v-if="moveTargets.length" class="jump-menu-section-label">{{ $t('action.move_to') }}</div>
+                <button v-for="s in moveTargets" :key="s" @click.stop="moveTask(s)" class="move-menu-item">
+                  ⇄ {{ $t('col.' + s) }}
+                </button>
+              </div>
+            </div>
             <button class="ghost small" @click.stop="$emit('close-task')" :title="$t('action.close')">✕</button>
           </div>
           <div v-if="headerExpanded" class="chat-task-details">
