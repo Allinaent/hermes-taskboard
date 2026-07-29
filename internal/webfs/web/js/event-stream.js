@@ -177,22 +177,7 @@ export const EventStream = {
   `,
   methods: {
     render(md) {
-      let html = renderMarkdown(md || '');
-      // Post-process: add external-link icons after <a> tags with http(s) URLs.
-      // 1. For existing <a href="http…"> tags, append a small ↗ icon after </a>.
-      html = html.replace(
-        /(<a\s[^>]*href="(https?:\/\/[^"]+)"[^>]*>[^<]*<\/a>)/g,
-        (match, fullTag, href) =>
-          fullTag + '<a class="es-url-external" href="' + href + '" target="_blank" rel="noopener" title="' + href + '">\u2197</a>'
-      );
-      // 2. Detect bare URLs (not already inside an <a> tag) and wrap them.
-      html = html.replace(
-        /(?<![">])(https?:\/\/[^\s<"')\]]+)/g,
-        (url) =>
-          '<a href="' + url + '" target="_blank" rel="noopener">' + url + '</a>'
-          + '<a class="es-url-external" href="' + url + '" target="_blank" rel="noopener" title="' + url + '">\u2197</a>'
-      );
-      return html;
+      return renderMarkdown(md || '');
     },
     // Toggle a tool card open/closed. The state is kept in this.toolOpen
     // (keyed by message.key) rather than on the message object itself so

@@ -8,9 +8,10 @@
 // Hermes's streamed assistant text, task descriptions, and the bundled
 // operator manual readable.
 
-export function renderMarkdown(src) {
+export function renderMarkdown(src, options = {}) {
   if (src == null) return '';
   const text = String(src);
+  const withExternalIcon = options.withExternalIcon !== false;
 
   // 1. Extract fenced code blocks first so their contents don't get eaten by
   //    the other regexes.
@@ -20,36 +21,67 @@ export function renderMarkdown(src) {
     return '\u0000CODEBLOCK' + (codeBlocks.length - 1) + '\u0000';
   });
 
-  // 2. HTML-escape the rest.
+  // 2. Extract inline code `code` so URLs inside code spans aren't autolinked.
+  const inlineCodes = [];
+  s = s.replace(/`([^`]+)`/g, (_, body) => {
+    inlineCodes.push(body);
+    return '\u0000INLINECODE' + (inlineCodes.length - 1) + '\u0000';
+  });
+
+  // 3. HTML-escape the rest.
   s = escapeHTML(s);
 
-  // 3. Headings.
+  // 4. Headings.
   s = s.replace(/^###\s+(.+)$/gm, '<h3>$1</h3>');
   s = s.replace(/^##\s+(.+)$/gm, '<h2>$1</h2>');
   s = s.replace(/^#\s+(.+)$/gm, '<h1>$1</h1>');
 
-  // 4. Thematic break (horizontal rule): a line with just --- or *** or ___.
-  s = s.replace(/^(?:---|\*\*\*|___)\s*$/gm, '<hr>');
+  // 5. Thematic break (horizontal rule): a line with just --- or *** or ___.
+  s = s.replace(/^(?:---|[*]{3}|___)\s*$/gm, '<hr>');
 
-  // 5. Blockquotes.
+  // 6. Blockquotes.
   s = s.replace(/(^|\n)&gt;\s?(.+)/g, (_, nl, body) => nl + '<blockquote>' + body + '</blockquote>');
 
-  // 6. Images (must come before links).
+  // Placeholders for generated link/img tags so bare-URL autolinking doesn't touch them.
+  const links = [];
+  const addLinkPlaceholder = (htmlStr) => {
+    links.push(htmlStr);
+    return '\u0000LINKPH' + (links.length - 1) + '\u0000';
+  };
+
+  // 7. Images (must come before links).
   s = s.replace(/!\[([^\]]*)\]\(([^)]+)\)/g, (_, alt, href) => {
-    return '<img src="' + escapeAttr(href) + '" alt="' + escapeAttr(alt) + '">';
+    return addLinkPlaceholder('<img src="' + escapeAttr(href) + '" alt="' + escapeAttr(alt) + '">');
   });
 
-  // 7. Links.
+  // 8. Explicit Links [label](href).
   s = s.replace(/\[([^\]]+)\]\(([^)]+)\)/g, (_, label, href) => {
-    return '<a href="' + escapeAttr(href) + '" target="_blank" rel="noopener">' + label + '</a>';
+    const extIcon = withExternalIcon && /^https?:\/\//i.test(href)
+      ? '<a class="es-url-external" href="' + escapeAttr(href) + '" target="_blank" rel="noopener" title="' + escapeAttr(href) + '">\u2197</a>'
+      : '';
+    return addLinkPlaceholder('<a href="' + escapeAttr(href) + '" target="_blank" rel="noopener">' + label + '</a>' + extIcon);
   });
 
-  // 8. Bold / italic / inline code.
+  // 9. Bare URLs in plain text (autolink).
+  s = s.replace(/(https?:\/\/[^\s<"')\]]+)/g, (url) => {
+    let cleanUrl = url;
+    let tail = '';
+    const m = url.match(/([.,!?:;]+)$/);
+    if (m) {
+      cleanUrl = url.slice(0, -m[1].length);
+      tail = m[1];
+    }
+    const extIcon = withExternalIcon
+      ? '<a class="es-url-external" href="' + escapeAttr(cleanUrl) + '" target="_blank" rel="noopener" title="' + escapeAttr(cleanUrl) + '">\u2197</a>'
+      : '';
+    return addLinkPlaceholder('<a href="' + escapeAttr(cleanUrl) + '" target="_blank" rel="noopener">' + cleanUrl + '</a>' + extIcon) + tail;
+  });
+
+  // 10. Bold / italic.
   s = s.replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>');
   s = s.replace(/(^|[^*])\*([^*]+)\*/g, (_, pre, body) => pre + '<em>' + body + '</em>');
-  s = s.replace(/`([^`]+)`/g, '<code>$1</code>');
 
-  // 9. GFM pipe tables. Match a header row `| a | b |` followed by a
+  // 11. GFM pipe tables. Match a header row `| a | b |` followed by a
   //    separator row `|---|---|` (with optional :---: alignment markers)
   //    followed by any number of body rows. Two+ columns required — a
   //    single pipe on a line is almost always meant as a literal char.
@@ -75,7 +107,7 @@ export function renderMarkdown(src) {
       return lead + '<table>' + thead + '<tbody>' + rows + '</tbody></table>';
     });
 
-  // 10. Lists. Group consecutive lines starting with "- " or "* " or "1. ".
+  // 12. Lists. Group consecutive lines starting with "- " or "* " or "1. ".
   s = s.replace(/(?:^|\n)((?:[-*]\s.+(?:\n|$))+)/g, (m, block) => {
     const items = block.trim().split(/\n/).map((line) => line.replace(/^[-*]\s+/, '').trim());
     return '\n<ul>' + items.map((it) => '<li>' + it + '</li>').join('') + '</ul>';
@@ -85,18 +117,24 @@ export function renderMarkdown(src) {
     return '\n<ol>' + items.map((it) => '<li>' + it + '</li>').join('') + '</ol>';
   });
 
-  // 11. Paragraphs: double newline as separator. Preserve single newlines as <br>.
+  // 13. Paragraphs: double newline as separator. Preserve single newlines as <br>.
   s = s
     .split(/\n{2,}/)
     .map((para) => {
       // Don't wrap block-level tags in <p>.
-      if (/^\s*<(h\d|ul|ol|blockquote|pre|img|hr|table)/.test(para)) return para;
+      if (/^\s*(?:<(h\d|ul|ol|blockquote|pre|img|hr|table)|\u0000CODEBLOCK)/.test(para)) return para;
       if (/^\s*$/.test(para)) return '';
       return '<p>' + para.replace(/\n/g, '<br>') + '</p>';
     })
     .join('\n');
 
-  // 12. Re-insert code blocks as <pre><code>.
+  // 14. Re-insert link placeholders.
+  s = s.replace(/\u0000LINKPH(\d+)\u0000/g, (_, i) => links[Number(i)]);
+
+  // 15. Re-insert inline code as <code>.
+  s = s.replace(/\u0000INLINECODE(\d+)\u0000/g, (_, i) => '<code>' + escapeHTML(inlineCodes[Number(i)]) + '</code>');
+
+  // 16. Re-insert code blocks as <pre><code>.
   s = s.replace(/\u0000CODEBLOCK(\d+)\u0000/g, (_, i) => {
     const { lang, body } = codeBlocks[Number(i)];
     return '<pre><code class="lang-' + escapeAttr(lang || '') + '">' + escapeHTML(body) + '</code></pre>';

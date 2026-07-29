@@ -3,6 +3,17 @@
 All notable changes are tracked here, grouped by date.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## 2026-07-29
+
+### Bug fix
+
+- **Markdown link and autolink parsing conflict fix** — fixed an issue where explicit Markdown links (`[label](url)`) and bare URLs in task descriptions and event stream bubbles could collide with link autolinking post-processing, resulting in broken HTML tags like `" target="_blank" rel="noopener">...` displayed as raw text. `renderMarkdown` now tokenizes code blocks, inline code, images, and explicit links into placeholders before autolinking bare URLs, ensuring zero regex collision.
+
+### Files changed
+
+- `markdown.js` — tokenized code spans and links prior to bare URL autolinking, and natively handled external link icon injection.
+- `event-stream.js` — simplified `render(md)` to use `renderMarkdown` directly instead of running post-processing regexes on raw HTML.
+
 ## 2026-07-21 — v0.5.4
 
 ### UI refinements
