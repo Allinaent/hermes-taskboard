@@ -19,7 +19,7 @@ export const EventStream = {
   // local state lookup so the pill flips on/off as the SSE stream
   // updates the parent's attempts array.
   props: ['attemptId', 'attemptState'],
-  emits: ['send-continue'],
+  emits: ['send-continue', 'undo-user-message'],
   data() {
     return {
       events: [], messages: [], unsub: null,
@@ -41,6 +41,9 @@ export const EventStream = {
       // Continue-pill in-flight guard so a double-click can't queue
       // two "continue" messages.
       sendingContinue: false,
+      // Undo confirmation state
+      undoPendingMsg: null,  // the message object awaiting undo confirmation
+      undoing: false,        // guard against double-click during undo API call
     };
   },
   computed: {
@@ -91,10 +94,13 @@ export const EventStream = {
               <div class="es-bubble" v-html="render(m.text)"></div>
               <div v-if="m.ts" class="es-time" :title="formatTsFull(m.ts)">{{ formatTs(m.ts) }}</div>
             </div>
-            <button class="es-copy-btn" :class="{copied: copiedKey === m.key}"
-                    :title="$t('action.copy_md')" @click.stop="copy(m.text, m.key)">
-              {{ copiedKey === m.key ? '✓' : '⎘' }}
-            </button>
+            <div class="es-msg-actions">
+              <button class="es-copy-btn" :class="{copied: copiedKey === m.key}"
+                      :title="$t('action.copy_md')" @click.stop="copy(m.text, m.key)">
+                {{ copiedKey === m.key ? '✓' : '⎘' }}
+              </button>
+              <button class="es-undo-btn" :title="$t('action.undo')" @click.stop="requestUndo(m)">↩</button>
+            </div>
           </div>
 
           <div v-else-if="m.kind==='assistant'" class="es-message assistant">
@@ -103,10 +109,13 @@ export const EventStream = {
               <div class="es-bubble" v-html="render(m.text)"></div>
               <div v-if="m.ts" class="es-time" :title="formatTsFull(m.ts)">{{ formatTs(m.ts) }}</div>
             </div>
-            <button class="es-copy-btn" :class="{copied: copiedKey === m.key}"
-                    :title="$t('action.copy_md')" @click.stop="copy(m.text, m.key)">
-              {{ copiedKey === m.key ? '✓' : '⎘' }}
-            </button>
+            <div class="es-msg-actions">
+              <button class="es-copy-btn" :class="{copied: copiedKey === m.key}"
+                      :title="$t('action.copy_md')" @click.stop="copy(m.text, m.key)">
+                {{ copiedKey === m.key ? '✓' : '⎘' }}
+              </button>
+              <button class="es-undo-btn" :title="$t('action.undo')" @click.stop="requestUndo(m)">↩</button>
+            </div>
           </div>
 
           <div v-else-if="m.kind==='tool'" class="es-tool">
@@ -173,9 +182,52 @@ export const EventStream = {
               @click="sendContinue">
         <span class="es-continue-fab-icon">▶</span>
       </button>
+
+      <!-- Undo confirmation modal -->
+      <div v-if="undoPendingMsg" class="es-undo-overlay" @click.self="undoPendingMsg = null">
+        <div class="es-undo-modal">
+          <div class="es-undo-modal-body">
+            <div class="es-undo-modal-icon">↩</div>
+            <p class="es-undo-modal-title">{{ $t('confirm.undo.title') }}</p>
+            <p class="es-undo-modal-desc">{{ $t('confirm.undo.body') }}</p>
+            <div v-if="undoPendingMsg.kind === 'user'" class="es-undo-preview">{{ undoPendingMsg.text }}</div>
+          </div>
+          <div class="es-undo-modal-footer">
+            <button @click="undoPendingMsg = null" :disabled="undoing">{{ $t('action.cancel') }}</button>
+            <button class="danger" @click="confirmUndo" :disabled="undoing">
+              {{ undoing ? $t('action.undo_doing') : $t('action.undo') }}
+            </button>
+          </div>
+        </div>
+      </div>
     </div>
   `,
+
   methods: {
+    // ---- undo ----
+    requestUndo(m) {
+      this.undoPendingMsg = m;
+    },
+    async confirmUndo() {
+      const m = this.undoPendingMsg;
+      if (!m || !this.attemptId) return;
+      if (this.undoing) return;
+      this.undoing = true;
+      try {
+        await api('/api/attempts/' + this.attemptId + '/undo', { method: 'POST', body: { seq: m.seq } });
+        // If it was a user message, surface the text in the input box.
+        if (m.kind === 'user') {
+          this.$emit('undo-user-message', m.text);
+        }
+        this.undoPendingMsg = null;
+        // Reload the event stream to reflect the truncated log.
+        await this.reload();
+      } catch (e) {
+        alert((e && e.message) || 'undo failed');
+      } finally {
+        this.undoing = false;
+      }
+    },
     render(md) {
       return renderMarkdown(md || '');
     },
@@ -381,7 +433,7 @@ export const EventStream = {
         if (e.kind === 'system') {
           flushAssistant();
           if (e.event === 'user_message') {
-            out.push({ kind: 'user', text: e.input || '', ts: e.ts, key: 'u' + e.seq });
+            out.push({ kind: 'user', text: e.input || '', ts: e.ts, key: 'u' + e.seq, seq: e.seq });
           } else if (e.event === 'system_prompt_sent') {
             out.push({ kind: 'system', label: '— sent system prompt (' + (e.length || 0) + ' chars) —', ts: e.ts, key: 'sp' + e.seq });
           } else if (e.event === 'run_start') {
@@ -418,7 +470,7 @@ export const EventStream = {
         // to when the first delta arrived so the time reflects when the
         // assistant started speaking, not when it stopped.
         if (type === 'response.output_text.delta' && typeof d.delta === 'string') {
-          if (!assistantBuf) assistantBuf = { kind: 'assistant', text: '', ts: e.ts, key: 'a' + e.seq };
+          if (!assistantBuf) assistantBuf = { kind: 'assistant', text: '', ts: e.ts, key: 'a' + e.seq, seq: e.seq };
           assistantBuf.text += d.delta;
           continue;
         }

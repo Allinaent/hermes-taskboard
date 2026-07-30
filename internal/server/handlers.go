@@ -414,9 +414,50 @@ func (s *Server) routeAttempts(w http.ResponseWriter, r *http.Request) {
 		s.hAttemptEvents(w, r, id)
 	case parts[1] == "reconnect":
 		s.hAttemptReconnect(w, r, id)
+	case parts[1] == "undo":
+		s.hAttemptUndo(w, r, id)
 	default:
 		http.NotFound(w, r)
 	}
+}
+
+// hAttemptUndo truncates the event log at a given sequence number and
+// rewinds meta.Session.LatestResponseID so the next Hermes call branches
+// from the correct ancestor response.
+//
+// Request body: { "seq": <uint64> }
+// Response:     { "ok": true }
+func (s *Server) hAttemptUndo(w http.ResponseWriter, r *http.Request, id string) {
+	if r.Method != "POST" {
+		http.Error(w, "method not allowed", 405)
+		return
+	}
+	_, username, ok := s.storeFor(w, r)
+	if !ok {
+		return
+	}
+	var req struct {
+		Seq uint64 `json:"seq"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || req.Seq == 0 {
+		writeErr(w, 400, errors.New("seq required"))
+		return
+	}
+	fs := s.FS.Get(username)
+	prevResponseID, err := fs.TruncateEventsAt(id, req.Seq)
+	if err != nil {
+		writeErr(w, 500, err)
+		return
+	}
+	// Update meta.Session.LatestResponseID so the next turn uses the right ancestor.
+	if meta, merr := fs.LoadAttemptMeta(id); meta != nil && merr == nil {
+		meta.Session.LatestResponseID = prevResponseID
+		_ = fs.SaveAttemptMeta(meta)
+	}
+	// Notify SSE subscribers that the attempt stream was rewound (clients
+	// should reload their event list).
+	s.Hub.Publish("attempt:"+id, toEvent("attempt.rewound", map[string]any{"attempt_id": id, "seq": req.Seq}))
+	writeJSON(w, 200, map[string]any{"ok": true})
 }
 
 func (s *Server) hAttemptReconnect(w http.ResponseWriter, r *http.Request, id string) {

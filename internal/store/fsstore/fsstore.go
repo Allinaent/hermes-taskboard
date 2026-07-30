@@ -322,6 +322,75 @@ func (f *FS) ReadEventsBefore(attemptID string, beforeSeq uint64, limit int) ([]
 	return filtered, nil
 }
 
+// TruncateEventsAt rewrites events.ndjson keeping only events with seq <
+// targetSeq. It also returns the last `run_start` event's previous_response_id
+// (or response_id from the preceding run_start before targetSeq) so the caller
+// can update meta.Session.LatestResponseID accordingly.
+//
+// The undo flow is:
+//  1. Caller finds the seq of the message to undo (e.g., seq=42).
+//  2. TruncateEventsAt keeps seq 1..41, drops 42 onwards.
+//  3. The returned prevResponseID is the last run_start.previous_response_id
+//     that appears before targetSeq — that is what the turn containing
+//     targetSeq was anchored to, so rolling back to it lets the next Hermes
+//     call branch from the same ancestor.
+func (f *FS) TruncateEventsAt(attemptID string, targetSeq uint64) (prevResponseID string, err error) {
+	all, err := f.ReadEventsRange(attemptID, 0, 0)
+	if err != nil {
+		return "", err
+	}
+
+	var kept []map[string]any
+	// Walk forward; collect all events strictly before targetSeq and track
+	// the last run_start.previous_response_id we encounter along the way.
+	for _, m := range all {
+		s, _ := m["seq"].(float64)
+		seq := uint64(s)
+		if seq >= targetSeq {
+			break
+		}
+		kept = append(kept, m)
+		// Track run_start previous_response_id so we know what to set LatestResponseID to.
+		if kind, _ := m["kind"].(string); kind == "system" {
+			if event, _ := m["event"].(string); event == "run_start" {
+				if rid, _ := m["previous_response_id"].(string); rid != "" {
+					prevResponseID = rid
+				}
+			}
+		}
+	}
+
+	// Rewrite the events file atomically.
+	var buf bytes.Buffer
+	for _, m := range kept {
+		line, merr := json.Marshal(m)
+		if merr != nil {
+			return "", merr
+		}
+		buf.Write(line)
+		buf.WriteByte('\n')
+	}
+	if err := atomicWrite(f.eventsPath(attemptID), buf.Bytes(), 0o600); err != nil {
+		return "", err
+	}
+
+	// Reset the in-memory seq counter so subsequent AppendEvent
+	// doesn't produce gaps or collisions.
+	f.seqMu.Lock()
+	if c, ok := f.seqs[attemptID]; ok {
+		maxKept := uint64(0)
+		for _, m := range kept {
+			if s, ok := m["seq"].(float64); ok && uint64(s) > maxKept {
+				maxKept = uint64(s)
+			}
+		}
+		c.Store(maxKept)
+	}
+	f.seqMu.Unlock()
+
+	return prevResponseID, nil
+}
+
 // ---------- helpers ----------
 
 func atomicWrite(path string, data []byte, mode os.FileMode) error {

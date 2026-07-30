@@ -736,18 +736,78 @@ body.dragging-active .chat-sidebar .sidebar-chevron { display: none; }
 /* Copy icon sits top-right of every assistant / user / tool card. Hidden
    until the card is hovered so it doesn't visually compete with content;
    flash green ✓ for ~1.5s after a successful copy. */
-.es-copy-btn {
+/* Action buttons group (copy + undo) shown on user/assistant hover */
+.es-msg-actions {
   position: absolute; top: 4px; right: 4px;
+  display: flex; gap: 3px; align-items: center;
+  opacity: 0; transition: opacity 0.12s;
+}
+.es-message:hover .es-msg-actions,
+.es-msg-actions:focus-within { opacity: 1; }
+.es-copy-btn {
   background: var(--bg-elev); border: 1px solid var(--border); border-radius: 4px;
   padding: 2px 7px; font-size: 12px; cursor: pointer;
-  color: var(--text-dim); opacity: 0; transition: opacity 0.12s, color 0.12s, border-color 0.12s;
+  color: var(--text-dim); transition: color 0.12s, border-color 0.12s;
   line-height: 1.2;
 }
-.es-message:hover .es-copy-btn,
+.es-tool .es-copy-btn {
+  position: absolute; top: 4px; right: 4px;
+  opacity: 0; transition: opacity 0.12s, color 0.12s, border-color 0.12s;
+}
 .es-tool:hover .es-copy-btn,
-.es-copy-btn:focus-visible { opacity: 1; }
+.es-tool .es-copy-btn:focus-visible { opacity: 1; }
 .es-copy-btn:hover { color: var(--accent); border-color: var(--accent); }
-.es-copy-btn.copied { opacity: 1; color: var(--accent); border-color: var(--accent); }
+.es-copy-btn.copied { color: var(--accent); border-color: var(--accent); }
+/* Undo button — same shape as copy, orange-red accent */
+.es-undo-btn {
+  background: var(--bg-elev); border: 1px solid var(--border); border-radius: 4px;
+  padding: 2px 7px; font-size: 12px; cursor: pointer;
+  color: var(--text-dim); transition: color 0.12s, border-color 0.12s;
+  line-height: 1.2;
+}
+.es-undo-btn:hover { color: var(--danger, #e07060); border-color: var(--danger, #e07060); }
+/* Undo confirmation overlay */
+.es-undo-overlay {
+  position: absolute; inset: 0; z-index: 20;
+  background: rgba(0,0,0,0.45); backdrop-filter: blur(2px);
+  display: flex; align-items: center; justify-content: center;
+  border-radius: inherit;
+  animation: fade-in 0.12s ease;
+}
+.es-undo-modal {
+  background: var(--bg-elev-2); border: 1px solid var(--border);
+  border-radius: 12px; padding: 0; min-width: 280px; max-width: 420px;
+  box-shadow: 0 8px 32px rgba(0,0,0,0.35);
+  overflow: hidden;
+}
+.es-undo-modal-body {
+  padding: 20px 20px 12px;
+  text-align: center;
+}
+.es-undo-modal-icon {
+  font-size: 28px; margin-bottom: 8px;
+  color: var(--danger, #e07060);
+}
+.es-undo-modal-title {
+  font-weight: 600; font-size: 15px; margin: 0 0 6px;
+}
+.es-undo-modal-desc {
+  font-size: 13px; color: var(--text-dim); margin: 0 0 10px; line-height: 1.5;
+}
+.es-undo-preview {
+  background: var(--bg-elev); border: 1px solid var(--border);
+  border-radius: 6px; padding: 6px 10px;
+  font-size: 13px; color: var(--text-muted);
+  max-height: 80px; overflow-y: auto;
+  text-align: left; white-space: pre-wrap; word-break: break-word;
+}
+.es-undo-modal-footer {
+  display: flex; gap: 8px; justify-content: flex-end;
+  padding: 12px 16px;
+  border-top: 1px solid var(--border);
+  background: var(--bg-elev);
+}
+@keyframes fade-in { from { opacity: 0; } to { opacity: 1; } }
 .es-avatar { width: 28px; height: 28px; border-radius: 50%; background: var(--bg-elev-2); display: flex; align-items: center; justify-content: center; flex-shrink: 0; font-size: 14px; }
 .es-message.user .es-avatar { background: color-mix(in srgb, var(--p4) 25%, var(--bg-elev-2)); }
 .es-message.assistant .es-avatar { background: color-mix(in srgb, var(--accent) 25%, var(--bg-elev-2)); }

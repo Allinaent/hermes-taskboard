@@ -483,6 +483,17 @@ const chatInputMixin = {
       try { await api('/api/attempts/' + this.activeAttemptId + '/messages', { method: 'POST', body: { text } }); }
       catch (e) { toast(t('toast.error', { err: e.message }), 'error'); }
     },
+    // Called when EventStream emits undo-user-message: puts the undone
+    // user text back into the input box so the user can edit + resend.
+    onUndoUserMessage(text) {
+      this.input = text || '';
+      this.$nextTick(() => {
+        if (this.$refs.messageInput) {
+          this.$refs.messageInput.focus();
+        }
+        this.autoGrowInput();
+      });
+    },
     pickChatImages() {
       const picker = this.$refs.imgPicker;
       if (!picker) return;
@@ -934,7 +945,8 @@ const TaskModal = {
                 </button>
               </div>
               <div class="attempt-content">
-                <event-stream ref="eventStream" :attempt-id="activeAttemptId" :attempt-state="currentAttempt && currentAttempt.state"></event-stream>
+                <event-stream ref="eventStream" :attempt-id="activeAttemptId" :attempt-state="currentAttempt && currentAttempt.state"
+                              @undo-user-message="onUndoUserMessage"></event-stream>
                 <div v-if="activeAttemptId" class="input-area"
                      :class="{'chat-drag-over': chatDragOver}"
                      @dragover.prevent="chatDragOver = true"
@@ -2081,7 +2093,8 @@ const ChatWorkspace = {
 
         <!-- Event stream fills the middle -->
         <div class="chat-stream-area">
-          <event-stream ref="eventStream" :attempt-id="activeAttemptId" :attempt-state="currentAttempt && currentAttempt.state" />
+          <event-stream ref="eventStream" :attempt-id="activeAttemptId" :attempt-state="currentAttempt && currentAttempt.state"
+                        @undo-user-message="onUndoUserMessage" />
         </div>
 
         <!-- Pinned input bar at bottom -->

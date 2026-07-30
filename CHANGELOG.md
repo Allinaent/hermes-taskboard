@@ -3,6 +3,34 @@
 All notable changes are tracked here, grouped by date.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## 2026-07-30 — v0.5.5
+
+### Chat — undo (撤销) feature
+
+Each user and assistant chat bubble now shows a small **↩ undo** button in its top-right corner on hover, alongside the existing ⎘ copy button. Clicking ↩ opens a compact confirmation modal showing:
+
+- The reason the action is destructive ("This message and all subsequent messages will be removed…")
+- A text preview of the message (for user messages)
+- **Cancel** and **Undo** (danger-styled) buttons
+
+Confirming undo:
+
+1. **Truncates the event log** — `events.ndjson` is atomically rewritten to keep only events whose `seq` is strictly less than the target message's `seq`. All subsequent messages (turns, tool calls, system events) are discarded.
+2. **Rewinds `LatestResponseID`** — `meta.Session.LatestResponseID` is updated to the `previous_response_id` that was in effect for the turn containing the undone message, so the *next* Hermes call branches from the correct ancestor response rather than a now-deleted one.
+3. **Reloads the stream** — the SSE subscription is re-established against the truncated log; the UI renders the rewound conversation instantly.
+4. **Re-fills the input** — if the undone message was a *user* message, its text is put back into the chat input box with focus, ready to edit and resend. Bot-message undos leave the input empty.
+
+An `attempt.rewound` SSE event is also published so any other connected browser tabs refresh automatically.
+
+### Files changed
+
+- `internal/store/fsstore/fsstore.go` — added `TruncateEventsAt(attemptID, targetSeq)` which rewrites the NDJSON log atomically, resets the in-memory seq counter, and returns the ancestor `previous_response_id`.
+- `internal/server/handlers.go` — added `POST /api/attempts/{id}/undo` handler (`hAttemptUndo`) and wired it into `routeAttempts`.
+- `internal/webfs/web/js/event-stream.js` — added `undo-user-message` emit, `undoPendingMsg`/`undoing` state, ↩ button in the `es-msg-actions` flex group on user/assistant messages, confirmation overlay, `requestUndo()` and `confirmUndo()` methods; stored `seq` on message objects produced by `rebuild()`.
+- `internal/webfs/web/js/app.js` — added `onUndoUserMessage(text)` to `chatInputMixin`; wired `@undo-user-message` on both `<event-stream>` usages (TaskModal + ChatWorkspace).
+- `internal/webfs/web/assets/app.css` — replaced the single absolute-positioned copy button with an `es-msg-actions` flex group; added `.es-undo-btn`, `.es-undo-overlay`, `.es-undo-modal` and related styles with a `fade-in` animation.
+- `en.json` / `zh-CN.json` — added `action.undo`, `action.undo_doing`, `confirm.undo.title`, `confirm.undo.body`.
+
 ## 2026-07-29
 
 ### Bug fix
