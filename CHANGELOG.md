@@ -3,6 +3,19 @@
 All notable changes are tracked here, grouped by date.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## 2026-07-31 — v0.5.7
+
+### Fix — Mobile Bottom Sheet Top Header Overflow
+
+- **Fix Top Header Clipping on Mobile**: Fixed an issue where opening a task modal on mobile browsers (Android Chrome, iOS Safari) caused the top header, close button (`✕`), and title to clip or slide off the top of the screen due to `100vh` viewport height overflow combined with `fullscreen: true` initialization.
+- **Bottom Sheet Default Mode**: Mobile task modals now default to `fullscreen: false` and render as a bottom sheet with `max-height: 88dvh; max-height: 88vh;`, leaving a comfortable gap at the top so the drag handle and header are 100% visible and accessible.
+- **Header Flex Shrink Safety**: Added `flex-shrink: 0` to `.modal-header` so modal scrolling can never squish or push out top header controls.
+
+### Files changed
+
+- `internal/webfs/web/js/app.js` — changed `fullscreen` default in `TaskModal` and `NewTaskModal` to `false`.
+- `internal/webfs/web/assets/responsive.css` — updated mobile `.modal:not(.confirm)` max-height to `88dvh`, `.modal-overlay.fullscreen` to `align-items: flex-start`, and `.modal-header` to `flex-shrink: 0`.
+
 ## 2026-07-31 — v0.5.6
 
 ### UI/UX Refinement & Mobile Bottom Sheet Overhaul

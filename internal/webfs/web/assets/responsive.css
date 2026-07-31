@@ -105,8 +105,8 @@
   .card-title { font-size: 14.5px; line-height: 1.4; }
 
   /* ---- Mobile Bottom Sheet Modal Overhaul ---- */
-  /* Instead of a floating center popup with multi-layered dark overlays,
-     mobile modals render as native-feeling bottom sheets with a slide-up drawer animation. */
+  /* Mobile modals render as native-feeling bottom sheets with a slide-up drawer animation.
+     Default max-height is 88dvh to ensure top handle and header are always visible. */
   .modal-overlay {
     padding: 0;
     align-items: flex-end;
@@ -115,7 +115,7 @@
     -webkit-backdrop-filter: blur(8px);
     z-index: 100;
   }
-  .modal-overlay.fullscreen { padding: 0; }
+  .modal-overlay.fullscreen { padding: 0; align-items: flex-start; }
 
   /* Inner nested overlays (confirm dialogs) render seamlessly inside or at bottom */
   .modal-overlay.inner {
@@ -138,7 +138,8 @@
   }
 
   .modal:not(.confirm) {
-    max-height: 92vh;
+    max-height: 88dvh;
+    max-height: 88vh;
     max-width: 100%;
     width: 100%;
     border-radius: 20px 20px 0 0;
@@ -148,7 +149,12 @@
     background: var(--bg-elev);
   }
   .modal:not(.confirm).fullscreen {
-    max-height: 100vh; height: 100vh; border-radius: 0; border: none;
+    max-height: 100dvh;
+    max-height: 100vh;
+    height: 100dvh;
+    height: 100vh;
+    border-radius: 0;
+    border: none;
   }
 
   /* Safe area for mobile notch / top bar */
@@ -172,7 +178,7 @@
     background: var(--bg-elev-2); color: var(--text);
   }
 
-  .modal-header { padding: 10px 14px 8px; gap: 6px; align-items: flex-start; }
+  .modal-header { padding: 10px 14px 8px; gap: 6px; align-items: flex-start; flex-shrink: 0; }
   .modal-header h2 {
     font-size: 16px; line-height: 1.35; flex: 1 1 auto;
     word-break: break-word;

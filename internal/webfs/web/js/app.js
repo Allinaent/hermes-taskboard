@@ -294,7 +294,7 @@ const NewTaskModal = {
       // Auto-fullscreen on phones (< 768 px) to mirror TaskModal's
       // behaviour — the small-window mode wastes too much real
       // estate on a phone for a form-heavy modal.
-      fullscreen: typeof window !== 'undefined' && window.innerWidth < 768,
+      fullscreen: false,
     };
   },
   computed: {
@@ -630,7 +630,7 @@ const TaskModal = {
       // viewport by default — on a phone the small-window mode has nothing
       // useful to show behind it and just wastes space. Desktop keeps the
       // windowed default so multiple cards can be cross-referenced.
-      fullscreen: typeof window !== 'undefined' && window.innerWidth < 768,
+      fullscreen: false,
       atModalBottom: true,   // hides the jump-to-bottom icon when true
       // Tracks which activeAttemptId we've already asked the server to
       // reconnect to Hermes for. Reset whenever the selection changes so
