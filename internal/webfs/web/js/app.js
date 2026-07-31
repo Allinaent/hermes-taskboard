@@ -304,6 +304,7 @@ const NewTaskModal = {
   template: `
     <div class="modal-overlay" :class="{ fullscreen: fullscreen }">
       <div class="modal" :class="{ fullscreen: fullscreen }" :style="fullscreen ? '' : 'max-width:640px'">
+        <div class="sheet-drag-handle"></div>
         <div class="modal-header">
           <h2>{{ $t('action.new_task') }}</h2>
           <div class="modal-header-actions">
@@ -720,6 +721,7 @@ const TaskModal = {
   template: `
     <div class="modal-overlay" :class="{ fullscreen: fullscreen }">
       <div class="modal" :class="{ fullscreen: fullscreen }">
+        <div class="sheet-drag-handle"></div>
         <div class="modal-header">
           <h2>{{ task ? task.title : '…' }}</h2>
           <div class="modal-header-actions">
@@ -1342,6 +1344,7 @@ const SettingsModal = {
   template: `
     <div class="modal-overlay" @click.self="$emit('close')">
       <div class="modal" style="max-width:960px">
+        <div class="sheet-drag-handle"></div>
         <div class="modal-header">
           <h2>{{ $t('action.settings') }}</h2>
           <div class="modal-header-actions">
@@ -2381,6 +2384,7 @@ const HelpModal = {
   template: `
     <div class="modal-overlay" @click.self="$emit('close')">
       <div class="modal manual">
+        <div class="sheet-drag-handle"></div>
         <div class="modal-header">
           <h2>{{ $t('help.title') }}</h2>
           <div class="modal-header-actions">
@@ -2481,6 +2485,7 @@ const App = {
         <div class="board-tabs" v-if="isMobile">
           <button v-for="c in columns" :key="c" :class="{active: c === state.mobileColumn}" @click="state.mobileColumn = c">
             {{ $t('col.' + c) }}
+            <span class="tab-count-badge" v-if="(grouped[c] || []).length">{{ (grouped[c] || []).length }}</span>
           </button>
         </div>
 

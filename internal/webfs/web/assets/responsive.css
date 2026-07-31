@@ -7,15 +7,28 @@
 
 @media (max-width: 767px) {
   /* ---- Topbar ---- */
-  /* Force single line, shrink title text, hide verbose button labels. */
-  .topbar { padding: 8px 10px; gap: 4px; flex-wrap: nowrap; overflow: visible; }
-  .topbar h1 { font-size: 15px; min-width: 0; flex-shrink: 1; }
+  .topbar {
+    padding: 8px 12px;
+    gap: 8px;
+    flex-wrap: nowrap;
+    overflow: visible;
+    background: var(--bg-glass);
+    backdrop-filter: blur(16px);
+    -webkit-backdrop-filter: blur(16px);
+    position: sticky;
+    top: 0;
+    z-index: 40;
+  }
+  .topbar h1 { font-size: 15px; min-width: 0; flex-shrink: 1; font-weight: 700; }
   .topbar .topbar-title {
     overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
-    max-width: 32vw;
+    max-width: 30vw;
   }
-  .topbar-search { width: 100%; flex: 1 1 0; min-width: 0; padding: 5px 8px; font-size: 13px; }
-  .topbar button.icon { padding: 6px 8px; min-width: 36px; min-height: 36px; }
+  .topbar-search {
+    width: 100%; flex: 1 1 0; min-width: 0; padding: 6px 10px; font-size: 13px;
+    border-radius: 8px; background: var(--bg-elev-2); border-color: var(--border);
+  }
+  .topbar button.icon { padding: 6px 8px; min-width: 36px; min-height: 36px; border-radius: 8px; }
   .topbar .spacer { flex: 0 0 4px; }
 
   /* ---- Board / tabs ---- */
@@ -23,158 +36,223 @@
   .board-tabs {
     display: flex;
     overflow-x: auto;
-    background: var(--bg-elev);
+    background: var(--bg-glass);
+    backdrop-filter: blur(12px);
+    -webkit-backdrop-filter: blur(12px);
     border-bottom: 1px solid var(--border);
-    padding: 4px 8px;
-    position: sticky; top: 46px; z-index: 5;
-    gap: 2px;
+    padding: 6px 8px;
+    position: sticky; top: 46px; z-index: 35;
+    gap: 6px;
+    scrollbar-width: none; /* Firefox */
   }
+  .board-tabs::-webkit-scrollbar { display: none; } /* Safari / Chrome */
+
   .board-tabs button {
-    background: transparent; border: none;
-    padding: 10px 14px;            /* ≥40px tap target */
+    background: var(--bg-elev-2);
+    border: 1px solid var(--border);
+    border-radius: 20px;
+    padding: 6px 12px;
     color: var(--text-dim);
     white-space: nowrap;
-    font-size: 14px;
+    font-size: 13px;
+    font-weight: 500;
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    transition: all 0.2s cubic-bezier(0.16, 1, 0.3, 1);
   }
   .board-tabs button.active {
     color: var(--accent);
-    border-bottom: 2px solid var(--accent);
+    background: color-mix(in srgb, var(--accent) 14%, var(--bg-elev-2));
+    border-color: color-mix(in srgb, var(--accent) 45%, transparent);
+    font-weight: 600;
+    box-shadow: 0 2px 8px var(--accent-glow);
   }
-  /* While dragging a card, hovering the floating clone over a tab marks
-     that tab as the drop target (handled in drag.js). On release the
-     card is moved into that column. */
+  .board-tabs button .tab-count-badge {
+    background: color-mix(in srgb, var(--text) 12%, transparent);
+    color: var(--text);
+    font-size: 11px;
+    font-weight: 700;
+    padding: 1px 6px;
+    border-radius: 10px;
+    line-height: 1.2;
+  }
+  .board-tabs button.active .tab-count-badge {
+    background: var(--accent);
+    color: #ffffff;
+  }
   .board-tabs button.drop-target {
     background: color-mix(in srgb, var(--accent) 30%, transparent);
     color: var(--accent);
-    border-bottom: 2px solid var(--accent);
+    border-color: var(--accent);
   }
 
-  /* Generous horizontal padding so users have a finger-wide gutter on each
-     side of the cards to swipe-scroll the column. The cards themselves
-     have touch-action:none (long-press drag), so any touch landing
-     inside a card is owned by the drag handler and won't pan the page. */
-  .column { max-width: none; border-radius: 0; margin: 0; padding: 10px 18px; }
+  /* ---- Columns & Cards ---- */
+  .column { max-width: none; border-radius: 0; margin: 0; padding: 12px 14px; background: transparent; }
   .column.hidden-mobile { display: none; }
-  /* Draft-column "+" button sits in its own header; hide on mobile in favour
-     of the global FAB (visible regardless of which tab is active). */
   .column .column-action { display: none; }
 
-  /* ---- Cards ---- */
-  /* Card has touch-action:none in app.css so a finger that lands on it
-     starts dragging on the first move (no scroll fight). To still let
-     users scroll the column, the column has 18 px horizontal padding and
-     each card has 14 px bottom margin — those gutters are scrollable
-     (touch-action: auto inherited). */
-  .card { padding: 12px; margin-bottom: 14px; -webkit-touch-callout: none; user-select: none;
-    touch-action: auto; cursor: pointer; }
+  .card {
+    padding: 12px; margin-bottom: 12px;
+    -webkit-touch-callout: none; user-select: none;
+    touch-action: auto; cursor: pointer;
+    border-radius: 12px;
+    background: var(--bg-elev-2);
+    border: 1px solid var(--border);
+    box-shadow: var(--shadow-card);
+  }
   .sidebar-task-item { touch-action: auto; cursor: pointer; }
-  .card-title { font-size: 15px; }
+  .card-title { font-size: 14.5px; line-height: 1.4; }
 
-  /* ---- Modal ---- */
-  /* Default a phone-opened task modal to full-bleed (the data() init sets
-     `fullscreen: true` on mobile). Toggling off the fullscreen button
-     restores some breathing room — overlay regains a small padding and
-     the modal stops claiming 100% of the viewport.
-     .modal.confirm stays as the 420 px small dialog regardless. */
-  .modal-overlay { padding: 12px; }
+  /* ---- Mobile Bottom Sheet Modal Overhaul ---- */
+  /* Instead of a floating center popup with multi-layered dark overlays,
+     mobile modals render as native-feeling bottom sheets with a slide-up drawer animation. */
+  .modal-overlay {
+    padding: 0;
+    align-items: flex-end;
+    background: rgba(0, 0, 0, 0.65);
+    backdrop-filter: blur(8px);
+    -webkit-backdrop-filter: blur(8px);
+    z-index: 100;
+  }
   .modal-overlay.fullscreen { padding: 0; }
+
+  /* Inner nested overlays (confirm dialogs) render seamlessly inside or at bottom */
+  .modal-overlay.inner {
+    z-index: 120;
+    background: rgba(0, 0, 0, 0.45);
+    backdrop-filter: blur(4px);
+    -webkit-backdrop-filter: blur(4px);
+    padding: 16px;
+    align-items: center;
+  }
+
+  .sheet-drag-handle {
+    width: 36px;
+    height: 4.5px;
+    background: color-mix(in srgb, var(--text-muted) 40%, transparent);
+    border-radius: 99px;
+    margin: 8px auto 2px;
+    flex-shrink: 0;
+    display: block;
+  }
+
   .modal:not(.confirm) {
-    max-height: 90vh; max-width: 100%; width: 100%;
+    max-height: 92vh;
+    max-width: 100%;
+    width: 100%;
+    border-radius: 20px 20px 0 0;
+    border: 1px solid var(--border);
+    border-bottom: none;
+    box-shadow: 0 -8px 32px rgba(0, 0, 0, 0.45);
+    background: var(--bg-elev);
   }
   .modal:not(.confirm).fullscreen {
-    max-height: 100vh; height: 100vh; border-radius: 0;
+    max-height: 100vh; height: 100vh; border-radius: 0; border: none;
   }
-  /* Pad the modal header by the iOS safe-area-inset-top so the close /
-     edit / fullscreen icons don't get half-hidden under the status bar /
-     notch when the page is opened from the home-screen as a standalone
-     PWA. Falls back to 12 px on browsers without env(). */
-  .modal:not(.confirm).fullscreen .modal-header {
-    padding-top: max(12px, env(safe-area-inset-top, 12px));
+
+  /* Safe area for mobile notch / top bar */
+  .modal:not(.confirm) .modal-header {
+    padding-top: max(10px, env(safe-area-inset-top, 10px));
   }
-  .modal.confirm { max-width: min(420px, calc(100vw - 32px)); }
-  /* Beef up the action buttons inside confirmation dialogs so the Cancel
-     one isn't a near-invisible thin pill against the modal surface. */
+
+  .modal.confirm {
+    max-width: min(420px, calc(100vw - 24px));
+    border-radius: 16px;
+    box-shadow: 0 12px 36px rgba(0, 0, 0, 0.5);
+    border: 1px solid var(--border);
+    background: var(--bg-elev);
+  }
   .modal.confirm .modal-footer { padding: 12px 16px; gap: 10px; }
   .modal.confirm .modal-footer button {
-    min-height: 40px; padding: 8px 18px; font-size: 14px;
+    min-height: 42px; padding: 8px 18px; font-size: 14px; border-radius: 10px;
     border: 1px solid var(--border);
   }
   .modal.confirm .modal-footer button:not(.primary):not(.danger) {
     background: var(--bg-elev-2); color: var(--text);
   }
-  .modal-header { padding: 10px 12px; gap: 4px; align-items: flex-start; }
+
+  .modal-header { padding: 10px 14px 8px; gap: 6px; align-items: flex-start; }
   .modal-header h2 {
-    font-size: 15px; line-height: 1.3; flex: 1 1 auto;
+    font-size: 16px; line-height: 1.35; flex: 1 1 auto;
     word-break: break-word;
-    /* Cap to 2 lines with ellipsis so a long title can't push everything
-       else off-screen. Tap the card meta to see the full title otherwise. */
     display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical;
     overflow: hidden;
   }
-  .modal-header-actions { flex: 0 0 auto; gap: 4px; }
-  .modal-header-actions button { white-space: nowrap; padding: 6px 10px; min-height: 36px; }
-  .modal-edit-btn { display: inline-flex; gap: 3px; align-items: center; }
-  .modal-edit-label { display: none; }     /* icon-only edit on mobile */
+  .modal-header-actions { flex: 0 0 auto; gap: 6px; }
+  .modal-header-actions button { white-space: nowrap; padding: 6px 10px; min-height: 36px; border-radius: 8px; }
+  .modal-edit-btn { display: inline-flex; gap: 4px; align-items: center; }
+  .modal-edit-label { display: none; }
   .modal-body { padding: 12px 14px; }
-  .modal-footer { padding: 8px 12px; }
+  .modal-footer { padding: 10px 14px; }
 
-  /* Task meta: always one column on mobile for readability. */
-  .task-meta-grid { grid-template-columns: 1fr; gap: 4px 10px; padding: 10px 12px; }
+  /* Task meta grid */
+  .task-meta-grid { grid-template-columns: 1fr; gap: 6px 10px; padding: 10px 12px; border-radius: 10px; background: var(--bg-elev-2); }
 
-  /* ---- Attempt panel: stack list on top of content, drop the 380px min. */
-  .attempt-panel { grid-template-columns: 1fr; min-height: 0; gap: 8px; }
+  /* ---- Attempt panel ---- */
+  .attempt-panel { grid-template-columns: 1fr; min-height: 0; gap: 10px; }
   .attempt-list {
     border-right: none; border-bottom: 1px solid var(--border);
     padding: 0 4px 8px;
-    max-height: 180px; flex-direction: row; flex-wrap: wrap;
+    max-height: 170px; flex-direction: row; flex-wrap: wrap; gap: 6px;
   }
-  .attempt-item { flex: 1 1 45%; min-width: 0; }
+  .attempt-item { flex: 1 1 45%; min-width: 0; border-radius: 8px; }
   .attempt-content { min-height: 240px; }
   .event-stream.v2 { min-height: 200px; }
 
-  /* Input bar: textarea and buttons stay in one row. 16px font prevents iOS
-     auto-zooming when the user focuses the field. */
-  .input-bar { flex-wrap: nowrap; gap: 6px; align-items: flex-end; }
-  .input-bar .message-input { flex: 1; min-width: 0; font-size: 16px; min-height: 40px; }
-  .input-bar button { flex-shrink: 0; min-height: 40px; padding: 8px 12px; font-size: 14px; }
+  /* Input bar */
+  .input-bar { flex-wrap: nowrap; gap: 8px; align-items: flex-end; }
+  .input-bar .message-input {
+    flex: 1; min-width: 0; font-size: 16px; min-height: 42px; border-radius: 10px;
+  }
+  .input-bar button {
+    flex-shrink: 0; min-height: 42px; padding: 8px 14px; font-size: 14px; border-radius: 10px;
+  }
 
   /* ---- Settings / schedule ---- */
   .settings-grid { grid-template-columns: 1fr; }
   .schedule-add .form-inline > select { flex: 1 1 100%; }
 
-  /* ---- Mobile tweak for jump-to-bottom button ---- */
-  .modal-scroll-bottom-btn { top: 56px; right: 12px; width: 40px; height: 40px; }
+  /* ---- Mobile scroll bottom button ---- */
+  .modal-scroll-bottom-btn {
+    top: max(56px, calc(env(safe-area-inset-top, 0px) + 48px));
+    right: 12px; width: 42px; height: 42px; border-radius: 50%;
+    box-shadow: 0 4px 12px rgba(0,0,0,0.3);
+  }
 
-  /* ---- FAB ---- */
+  /* ---- FAB Floating Action Button ---- */
   .new-task-fab {
     position: fixed;
-    right: 12px; bottom: calc(70px + env(safe-area-inset-bottom, 0px));
-    width: 48px; height: 48px; border-radius: 50%;
-    font-size: 24px; line-height: 1; padding: 0;
-    box-shadow: 0 4px 14px rgba(0,0,0,0.35);
+    right: 16px; bottom: calc(20px + env(safe-area-inset-bottom, 0px));
+    width: 52px; height: 52px; border-radius: 50%;
+    font-size: 26px; line-height: 1; padding: 0;
+    box-shadow: 0 6px 20px rgba(0,230,118,0.35);
     z-index: 50;
+    display: flex; align-items: center; justify-content: center;
+    border: none;
   }
 
   /* ---- Topbar dropdown on mobile ---- */
-  .topbar-dropdown { right: -6px; min-width: 220px; max-width: calc(100vw - 20px); }
+  .topbar-dropdown { right: -4px; min-width: 220px; max-width: calc(100vw - 20px); border-radius: 12px; }
 
   /* ---- Chat mode mobile ---- */
   .chat-sidebar { width: 85vw; max-width: 320px; }
   .chat-layout { height: calc(100vh - 46px); }
-  .chat-task-summary { padding: 6px 10px; }
-  .chat-detail-section { padding: 8px 10px; }
-  .chat-input-area { padding: 6px 10px; }
+  .chat-task-summary { padding: 8px 12px; }
+  .chat-detail-section { padding: 8px 12px; }
+  .chat-input-area { padding: 8px 12px; }
   .chat-input-area .input-bar { flex-wrap: nowrap; gap: 6px; align-items: flex-end; }
-  .chat-input-area .message-input { flex: 1; min-width: 0; font-size: 16px; min-height: 40px; }
-  .chat-input-area button { flex-shrink: 0; min-height: 40px; padding: 8px 12px; font-size: 14px; }
+  .chat-input-area .message-input { flex: 1; min-width: 0; font-size: 16px; min-height: 42px; }
+  .chat-input-area button { flex-shrink: 0; min-height: 42px; padding: 8px 12px; font-size: 14px; }
 
-  /* Continue/retry FAB: shift left so it doesn't collide with new-task FAB */
-  .es-continue-fab { right: 68px; bottom: 8px; }
+  /* Continue/retry FAB */
+  .es-continue-fab { right: 76px; bottom: calc(20px + env(safe-area-inset-bottom, 0px)); }
 }
 
-/* Hide mobile-only floating controls above the mobile breakpoint. */
+/* Hide mobile-only controls above mobile breakpoint */
 @media (min-width: 768px) {
   .new-task-fab { display: none; }
+  .sheet-drag-handle { display: none; }
 }
 
 /* iOS safe area */

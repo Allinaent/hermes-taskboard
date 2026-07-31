@@ -1,47 +1,55 @@
 /* ---------- theme variables ---------- */
 :root, html.theme-dark {
-  --bg: #15151f;
-  --bg-elev: #1e1e2a;
-  --bg-elev-2: #252535;
-  --text: #e6e6f0;
-  --text-dim: #a0a0b5;
-  --text-muted: #7a7a90;
+  --bg: #0b0d14;
+  --bg-elev: #131622;
+  --bg-elev-2: #1b1f2e;
+  --bg-glass: rgba(19, 22, 34, 0.78);
+  --text: #f0f2f8;
+  --text-dim: #9da4be;
+  --text-muted: #6e7694;
   --accent: #00e676;
   --accent-2: #00c853;
-  --danger: #ff5252;
-  --warning: #ff9800;
-  --border: #2d2d40;
-  --shadow: 0 6px 18px rgba(0,0,0,0.4);
-  --p1: #ff5252;
-  --p2: #ff9800;
-  --p3: #ffc107;
-  --p4: #4fc3f7;
-  --p5: #9e9e9e;
-  --code-bg: #0c0c14;
+  --accent-glow: rgba(0, 230, 118, 0.22);
+  --danger: #ff4757;
+  --warning: #ffa502;
+  --border: #23283b;
+  --border-subtle: rgba(255, 255, 255, 0.07);
+  --shadow: 0 10px 30px -5px rgba(0, 0, 0, 0.5), 0 4px 12px rgba(0, 0, 0, 0.3);
+  --shadow-card: 0 4px 14px rgba(0, 0, 0, 0.25);
+  --p1: #ff4757;
+  --p2: #ff7f50;
+  --p3: #eccc68;
+  --p4: #70a1ff;
+  --p5: #a4b0be;
+  --code-bg: #090a10;
 }
 html.theme-light {
-  --bg: #f4f5f8;
+  --bg: #f2f4f8;
   --bg-elev: #ffffff;
-  --bg-elev-2: #f0f1f5;
-  --text: #1a1a26;
-  --text-dim: #5a5a6c;
-  --text-muted: #8c8ca0;
-  --accent: #0aa655;
-  --accent-2: #089047;
-  --danger: #d9453d;
-  --warning: #d07400;
-  --border: #d7d7e0;
-  --shadow: 0 4px 12px rgba(20,20,60,0.08);
-  --p1: #d9453d;
-  --p2: #d07400;
-  --p3: #b68500;
-  --p4: #0d7cbf;
-  --p5: #77778a;
-  --code-bg: #f5f5f9;
+  --bg-elev-2: #eaf0f7;
+  --bg-glass: rgba(255, 255, 255, 0.85);
+  --text: #191c28;
+  --text-dim: #4e566d;
+  --text-muted: #7e87a0;
+  --accent: #00b853;
+  --accent-2: #009640;
+  --accent-glow: rgba(0, 184, 83, 0.18);
+  --danger: #e83646;
+  --warning: #e08b00;
+  --border: #d4d9e6;
+  --border-subtle: rgba(0, 0, 0, 0.06);
+  --shadow: 0 8px 24px -4px rgba(25, 28, 40, 0.12), 0 2px 8px rgba(25, 28, 40, 0.06);
+  --shadow-card: 0 2px 8px rgba(25, 28, 40, 0.08);
+  --p1: #e83646;
+  --p2: #e07038;
+  --p3: #b89614;
+  --p4: #2b74e2;
+  --p5: #7b8599;
+  --code-bg: #ebedf3;
 }
 
 * { box-sizing: border-box; }
-html, body, #app { margin: 0; padding: 0; height: 100%; background: var(--bg); color: var(--text); font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "PingFang SC", "Noto Sans SC", sans-serif; }
+html, body, #app { margin: 0; padding: 0; height: 100%; background: var(--bg); color: var(--text); font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif; -webkit-font-smoothing: antialiased; }
 
 a { color: var(--accent); text-decoration: none; }
 a:hover { text-decoration: underline; }

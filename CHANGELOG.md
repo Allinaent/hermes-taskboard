@@ -3,6 +3,24 @@
 All notable changes are tracked here, grouped by date.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## 2026-07-31 — v0.5.6
+
+### UI/UX Refinement & Mobile Bottom Sheet Overhaul
+
+- **Mobile Bottom Sheet Drawers**: Converted `TaskModal`, `NewTaskModal`, `SettingsModal`, and `HelpModal` on mobile view (< 768px) to native-feeling bottom sheets (`.modal` with rounded top corners `20px 20px 0 0`, slide-up entrance animation `slide-up-sheet`, and top drag handle `.sheet-drag-handle`).
+- **Multi-backdrop Elimination**: Fixed nested overlay backdrops on mobile so opening sub-dialogs (copy confirmation, delete confirmation) renders inside a clean single backdrop layer instead of stacking multiple dark backdrop overlays.
+- **Mobile Column Tab Badges**: Enhanced `.board-tabs` on mobile to show live column task count badges (e.g. `Draft 2`, `Plan 4`) with active glowing accent indicators and smooth scrolling.
+- **Glassmorphism Design System**: Modernized color scheme (deep slate/zinc palette), added translucent glassmorphism topbar (`backdrop-filter: blur(16px)`), improved card shadows, badge glow effects, and typography.
+- **UI Test Suite Coverage**: Updated Playwright regression suite to verify gear dropdown interactions, mobile bottom sheets, schedule picker expansion, and error code checks.
+
+### Files changed
+
+- `internal/webfs/web/assets/app.css` — upgraded dark/light theme variables, glassmorphism, glowing borders, card shadows, and modal styles.
+- `internal/webfs/web/assets/responsive.css` — redesigned mobile topbar, board tabs with count badges, and bottom sheet drawer layout with drag handles.
+- `internal/webfs/web/assets/animations.css` — added `slide-up-sheet` and `fade-in-backdrop` keyframes.
+- `internal/webfs/web/js/app.js` — added `.sheet-drag-handle` to modals and count badges to mobile board tabs.
+- `tests/ui_test.py` — updated Playwright test suite for dropdown navigation and schedule picker details.
+
 ## 2026-07-30 — v0.5.5
 
 ### Chat — undo (撤销) feature
