@@ -1160,12 +1160,29 @@ func urlDecode(s string) (string, error) {
 // ---------------- settings / preferences ----------------
 
 func (s *Server) hGetSettings(w http.ResponseWriter, r *http.Request) {
+	u := auth.UserFromContext(r.Context())
+	if u == nil {
+		writeErr(w, 401, errors.New("unauthorized"))
+		return
+	}
 	c := s.Cfg.Snapshot()
+	hasSecret := c.OSS.AccessKeySecret != "" || c.OSS.AccessKeySecretEnc != ""
+	ossOK := c.OSS.Enabled && c.OSS.AccessKeyID != "" && hasSecret
+	if !u.IsAdmin {
+		writeJSON(w, 200, map[string]any{
+			"upload_enabled": ossOK,
+			"oss": map[string]any{
+				"enabled": ossOK,
+			},
+			"oss_has_secret": ossOK,
+		})
+		return
+	}
 	ossOut := c.OSS
 	ossOut.AccessKeySecret = ""
 	ossOut.AccessKeySecretEnc = ""
-	hasSecret := c.OSS.AccessKeySecret != "" || c.OSS.AccessKeySecretEnc != ""
 	writeJSON(w, 200, map[string]any{
+		"upload_enabled": ossOK,
 		"scheduler":      c.Scheduler,
 		"archive":        c.Archive,
 		"server":         c.Server,
@@ -1211,6 +1228,7 @@ func (s *Server) hUpdateSettings(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, err)
 		return
 	}
+	s.Hub.Publish("board", toEvent("settings_updated", nil))
 	writeJSON(w, 200, map[string]any{"ok": true})
 }
 
@@ -1267,6 +1285,7 @@ func (s *Server) hReloadConfig(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.ReloadPool()
+	s.Hub.Publish("board", toEvent("settings_updated", nil))
 	writeJSON(w, 200, map[string]any{"ok": true})
 }
 

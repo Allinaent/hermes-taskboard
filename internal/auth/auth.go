@@ -157,7 +157,9 @@ func (s *Service) Middleware(isPublic func(*http.Request) bool) func(http.Handle
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			cur := s.Cfg.Snapshot()
 			var resolved *userdir.UserConfig
-			if cookie, err := r.Cookie(CookieName); err == nil {
+			if u := UserFromContext(r.Context()); u != nil {
+				resolved = u
+			} else if cookie, err := r.Cookie(CookieName); err == nil {
 				if uname, ok := validateToken(cur.Auth.SessionSecret, cookie.Value); ok {
 					if u, ok := s.Dir.GetRaw(uname); ok && !s.Dir.IsDisabled(uname) {
 						cp := *u

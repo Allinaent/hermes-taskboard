@@ -117,13 +117,13 @@ async function refreshUsers() {
   catch (e) {}
 }
 
-// Admin-only endpoints (e.g. /api/settings, /api/config) return 401 for
+// Admin-only endpoints (e.g. /api/users, /api/config) return 401/403 for
 // regular users — skip them from refreshAll so the main board doesn't
 // noisily redirect those users to /login.
 async function refreshAll() {
-  const jobs = [refreshTasks(), refreshServers(), refreshPrefs()];
+  const jobs = [refreshTasks(), refreshServers(), refreshPrefs(), refreshSettings()];
   if (state.auth.user && state.auth.user.is_admin) {
-    jobs.push(refreshSettings(), refreshUsers());
+    jobs.push(refreshUsers());
   }
   await Promise.all(jobs);
 }
@@ -2429,6 +2429,9 @@ const App = {
     isLogin() { return state.route === '/login'; },
     imageUploadEnabled() {
       const s = state.settings || {};
+      if (typeof s.upload_enabled === 'boolean') {
+        return s.upload_enabled;
+      }
       const oss = s.oss || {};
       return !!(oss.enabled && s.oss_has_secret);
     },
@@ -2568,6 +2571,7 @@ const App = {
       sseSubscribe('/api/stream/board', (evt) => {
         refreshTasks();
         if (!evt) return;
+        if (evt.event === 'settings_updated') refreshSettings();
         if (evt.state === 'running') playSound('execute_start');
         if (evt.state === 'needs_input') playSound('needs_input');
         if (evt.state === 'completed') playSound('done');

@@ -26,4 +26,5 @@ vendor/
 # Local tooling / bridge dirs (not part of the project source)
 .claude/
 .cc-connect/
+.antigravity/
 config.example.yaml

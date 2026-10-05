@@ -3,6 +3,24 @@
 All notable changes are tracked here, grouped by date.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## 2026-10-05 — v0.5.8
+
+### Fix — Non-Admin Users OSS File Upload Support & Settings Decoupling
+
+- **OSS Upload for Non-Admin Users**: Fixed an issue where file uploads (image attachment button, paste image, drag & drop) were disabled for regular (non-admin) users because `/api/settings` was restricted to administrators only.
+- **Secure Settings Decoupling**: Decoupled `GET /api/settings` to allow authenticated non-admin users to query upload capability status (`upload_enabled`, `oss.enabled`, `oss_has_secret`) while strictly sanitizing and hiding sensitive system configurations (scheduler, server settings, archives, OSS credentials). Administrative modifications (`PUT /api/settings`) remain strictly protected by `auth.RequireAdmin`.
+- **Real-Time Settings Broadcast**: Added SSE `settings_updated` event broadcasting across the `/api/stream/board` channel whenever an administrator updates settings or reloads the configuration file, enabling instant UI reactive synchronization without requiring page reloads.
+- **Unit Test Coverage**: Added comprehensive test suite in `internal/server/settings_test.go` covering non-admin settings sanitization, admin settings access, unauthorized requests, admin update permissions, and regular user file upload capabilities.
+
+### Files changed
+
+- `internal/server/server.go` — decoupled `/api/settings` GET access for authenticated users while enforcing admin requirement for PUT.
+- `internal/server/handlers.go` — added role-aware response sanitization in `hGetSettings` and SSE `settings_updated` broadcast on updates/reloads.
+- `internal/auth/auth.go` — enabled `Middleware` to honor authenticated context users ahead of cookie token parsing.
+- `internal/webfs/web/js/app.js` — included `refreshSettings()` in `refreshAll()` for all users, updated `imageUploadEnabled` calculation, and added `settings_updated` event listener.
+- `internal/webfs/web/js/version.js` — bumped version to `v0.5.8`.
+- `internal/server/settings_test.go` — added comprehensive regression tests for settings API and upload workflow.
+
 ## 2026-07-31 — v0.5.7
 
 ### Fix — Mobile Bottom Sheet Top Header Overflow

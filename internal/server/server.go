@@ -135,11 +135,14 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("/api/schedules/", s.routeSchedules)
 
 	// --- settings / config / preferences ---
-	// Global admin-only config: scheduler, archive, OSS, listen, session.
-	mux.Handle("/api/settings", auth.RequireAdmin(s.withMethod(map[string]http.HandlerFunc{
+	// Global settings: GET is accessible to all authenticated users (returns full config
+	// for admin, safe OSS upload status for non-admin); PUT requires admin.
+	mux.HandleFunc("/api/settings", s.withMethod(map[string]http.HandlerFunc{
 		"GET": s.hGetSettings,
-		"PUT": s.hUpdateSettings,
-	})))
+		"PUT": func(w http.ResponseWriter, r *http.Request) {
+			auth.RequireAdmin(http.HandlerFunc(s.hUpdateSettings)).ServeHTTP(w, r)
+		},
+	}))
 	// Per-user preferences.
 	mux.HandleFunc("/api/preferences", s.withMethod(map[string]http.HandlerFunc{
 		"GET": s.hGetPreferences,
