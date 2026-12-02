@@ -35,7 +35,7 @@ API_SERVER_PORT=8642
 Because Taskboard runs inside Colima, Hermes cannot bind only to `127.0.0.1`. When binding to `0.0.0.0`, always use a strong key and a host firewall so the agent API is not exposed to untrusted networks. Restart the gateway, then verify it from the host:
 
 ```bash
-curl -H "Authorization: Bearer [REDACTED]" http://127.0.0.1:8642/health/detailed
+curl -H "Authorization: Bearer ***" http://127.0.0.1:8642/health/detailed
 ```
 
 Use this URL in Taskboard:
@@ -63,14 +63,8 @@ After changing the source, scheduler dependencies, or UI, rebuild with:
 docker compose up -d --build
 ```
 
-## 已知上游问题
+## Local images and files
 
-正式投入自动任务队列前仍需处理：
+OSS is not required. Uploaded files are stored in `data/{username}/uploads/` and remain behind Taskboard authentication. When a task is dispatched, local images are sent through the Hermes Responses API as multimodal `input_image` content. Each inline image is limited to 5 MB. Aliyun OSS remains an optional remote-storage backend.
 
-- 依赖环检测；
-- 缺失依赖fail-closed；
-- 失败任务不能满足下游依赖；
-- 调度顺序需要明确按位置或优先级；
-- Draft候选任务自动补位到Plan；
-- Hermes审批和停止接口对齐；
-- 每任务项目目录／可选worktree。
+Non-image files remain Markdown links in task text; they are not presented as Hermes-native `input_file` parts.
