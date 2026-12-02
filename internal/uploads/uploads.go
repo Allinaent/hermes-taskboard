@@ -24,7 +24,7 @@ import (
 // PUTs to Aliyun OSS; otherwise it stores under dataDir/uploads/ and returns
 // a relative URL that the server can render.
 type Service struct {
-	LocalDir   string // absolute path: data/uploads/
+	LocalDir   string // absolute path: data/{username}/uploads/
 	PublicBase string // e.g. "/uploads" — optional prefix for local URLs
 
 	OSSEnabled     bool
