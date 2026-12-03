@@ -605,10 +605,23 @@ func (r *Runner) runOnce(ctx context.Context, username, attemptID, input string,
 	}()
 
 	var sawCompleted bool
+	var responseFailedErr error
 	for e := range events {
 		r.handleEvent(username, attemptID, e)
-		if typ, _ := e.Data["type"].(string); typ == "response.completed" {
+		typ, _ := e.Data["type"].(string)
+		switch typ {
+		case "response.completed":
 			sawCompleted = true
+		case "response.failed":
+			message := "Hermes response failed"
+			if response, ok := e.Data["response"].(map[string]any); ok {
+				if failure, ok := response["error"].(map[string]any); ok {
+					if detail, ok := failure["message"].(string); ok && detail != "" {
+						message = detail
+					}
+				}
+			}
+			responseFailedErr = errors.New(message)
 		}
 	}
 	err = <-streamErr
@@ -617,7 +630,7 @@ func (r *Runner) runOnce(ctx context.Context, username, attemptID, input string,
 	reason := store.DisconnectAbnormal
 	if errors.Is(err, context.Canceled) || errors.Is(ctx.Err(), context.Canceled) {
 		reason = store.DisconnectCancelled
-	} else if err == nil && sawCompleted {
+	} else if err == nil && (sawCompleted || responseFailedErr != nil) {
 		reason = store.DisconnectCompleted
 	}
 	if meta, _ := fs.LoadAttemptMeta(attemptID); meta != nil {
@@ -636,6 +649,9 @@ func (r *Runner) runOnce(ctx context.Context, username, attemptID, input string,
 			"ctx_err": errStr(ctx.Err()),
 		})
 		return errAbnormalDisconnect
+	}
+	if responseFailedErr != nil {
+		return responseFailedErr
 	}
 	if err != nil && !errors.Is(err, context.Canceled) {
 		return err

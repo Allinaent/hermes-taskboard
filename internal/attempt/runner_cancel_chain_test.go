@@ -3,6 +3,7 @@ package attempt
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -28,11 +29,11 @@ import (
 //   - returns 404 "Previous response not found" for ids that were never
 //     completed (e.g. cancelled mid-stream), mirroring real Hermes behavior
 type fakeHermes struct {
-	mu           sync.Mutex
-	completed    map[string]bool // ids Hermes would keep as chain anchors
-	seenPrevIDs  []string        // previous_response_id received on each call
-	nextID       atomic.Int32
-	// mode controls the next stream's outcome: "complete" or "cancel".
+	mu          sync.Mutex
+	completed   map[string]bool // ids Hermes would keep as chain anchors
+	seenPrevIDs []string        // previous_response_id received on each call
+	nextID      atomic.Int32
+	// mode controls the next stream's outcome: "complete", "failed", or "cancel".
 	// In "cancel" mode the handler sends response.created then hangs until
 	// the HTTP client (runner) disconnects — simulating the user hitting Stop.
 	mode string
@@ -124,6 +125,16 @@ func (f *fakeHermes) handle(w http.ResponseWriter, r *http.Request) {
 		// Stop — the server never finishes the response, so the id won't
 		// enter `completed` and is invalid as a future chain anchor.
 		<-r.Context().Done()
+		return
+	}
+	if mode == "failed" {
+		writeEvent(map[string]any{
+			"type": "response.failed",
+			"response": map[string]any{
+				"id":    id,
+				"error": map[string]any{"message": "input exceeds maximum length"},
+			},
+		})
 		return
 	}
 
@@ -400,5 +411,26 @@ func TestChainAfterCompletedTurn(t *testing.T) {
 	}
 	if seen[1] != firstID {
 		t.Fatalf("turn 2 should chain off %q, got %q", firstID, seen[1])
+	}
+}
+
+func TestResponseFailedIsTerminalAndDoesNotAutoResume(t *testing.T) {
+	h := newHarness(t)
+	attID := h.newAttempt()
+	h.fake.setMode("failed")
+
+	err := h.runner.runOnce(context.Background(), h.username, attID, "too large", true)
+	if err == nil {
+		t.Fatal("response.failed should return an error to mark the attempt failed")
+	}
+	if errors.Is(err, errAbnormalDisconnect) {
+		t.Fatalf("response.failed was misclassified as abnormal disconnect: %v", err)
+	}
+	meta, loadErr := h.fs.LoadAttemptMeta(attID)
+	if loadErr != nil {
+		t.Fatal(loadErr)
+	}
+	if meta.Session.LastDisconnectReason != store.DisconnectCompleted {
+		t.Fatalf("disconnect reason = %q, want terminal completed transport", meta.Session.LastDisconnectReason)
 	}
 }
