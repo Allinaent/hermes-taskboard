@@ -547,6 +547,7 @@ func (r *Runner) runOnce(ctx context.Context, username, attemptID, input string,
 	req := hermes.ResponseRequest{
 		Conversation: att.ID,
 		Model:        att.Model,
+		WorkDir:      r.serverWorkDir(username, att.ServerID),
 		Input:        reqInput,
 		Stream:       true,
 	}
@@ -835,6 +836,18 @@ func (r *Runner) LookupAttempt(ctx context.Context, attemptID string) (string, *
 	}
 	r.mu.Unlock()
 	return r.Stores.FindAttempt(ctx, r.allUsernames(), attemptID)
+}
+
+// serverWorkDir resolves the server-local project directory configured for
+// the selected backend. Shared servers keep their owner's directory because
+// the path is interpreted by that Hermes host, not by Taskboard.
+func (r *Runner) serverWorkDir(username, serverID string) string {
+	for _, server := range r.Users.VisibleServers(username) {
+		if server.ID == serverID {
+			return strings.TrimSpace(server.WorkDir)
+		}
+	}
+	return ""
 }
 
 // buildSystemPrompt composes the first-turn system prompt from board

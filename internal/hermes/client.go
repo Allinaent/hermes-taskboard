@@ -35,6 +35,7 @@ type ResponseRequest struct {
 	Conversation       string
 	PreviousResponseID string
 	Model              string
+	WorkDir            string
 	Input              any
 	SystemPrompt       string
 	Stream             bool
@@ -184,6 +185,9 @@ func (c *Client) CreateResponse(ctx context.Context, req ResponseRequest) (*Resp
 	}
 	if req.SystemPrompt != "" {
 		body["instructions"] = req.SystemPrompt
+	}
+	if workDir := strings.TrimSpace(req.WorkDir); workDir != "" {
+		body["metadata"] = map[string]any{"hermes_workdir": workDir}
 	}
 
 	r, err := c.newReq(ctx, "POST", "/v1/responses", body)

@@ -87,6 +87,7 @@ type HermesServer struct {
 	IsDefault     bool   `yaml:"is_default" json:"is_default"`
 	MaxConcurrent int    `yaml:"max_concurrent" json:"max_concurrent"`
 	Model         string `yaml:"model,omitempty" json:"model,omitempty"`
+	WorkDir       string `yaml:"workdir,omitempty" json:"workdir,omitempty"`
 	// Profile is the legacy name for Model. It remains in the schema so
 	// existing configs and older clients keep working during migration.
 	Profile           string `yaml:"profile,omitempty" json:"profile,omitempty"`

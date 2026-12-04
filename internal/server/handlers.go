@@ -783,6 +783,7 @@ type serverDTO struct {
 	IsDefault         bool   `json:"is_default"`
 	MaxConcurrent     int    `json:"max_concurrent"`
 	Model             string `json:"model"`
+	WorkDir           string `json:"workdir"`
 	Profile           string `json:"profile"`
 	LoadBalanceWeight int    `json:"load_balance_weight"`
 	Shared            bool   `json:"shared"`
@@ -805,6 +806,7 @@ func (s *Server) hListServers(w http.ResponseWriter, r *http.Request) {
 			IsDefault:         v.IsDefault,
 			MaxConcurrent:     v.MaxConcurrent,
 			Model:             firstNonEmptyString(v.Model, v.Profile, config.HermesDefaultAgent),
+			WorkDir:           v.WorkDir,
 			Profile:           firstNonEmptyString(v.Model, v.Profile, config.HermesDefaultAgent),
 			LoadBalanceWeight: v.LoadBalanceWeight,
 			Shared:            v.Shared,
@@ -823,6 +825,7 @@ type serverUpsertReq struct {
 	IsDefault         bool   `json:"is_default"`
 	MaxConcurrent     int    `json:"max_concurrent,omitempty"`
 	Model             string `json:"model,omitempty"`
+	WorkDir           string `json:"workdir,omitempty"`
 	Profile           string `json:"profile,omitempty"`
 	LoadBalanceWeight *int   `json:"load_balance_weight"`
 	Shared            bool   `json:"shared"`
@@ -892,6 +895,7 @@ func (s *Server) hCreateServer(w http.ResponseWriter, r *http.Request) {
 			APIKey: req.APIKey, IsDefault: req.IsDefault,
 			MaxConcurrent:     req.MaxConcurrent,
 			Model:             strings.TrimSpace(firstNonEmptyString(req.Model, req.Profile)),
+			WorkDir:           strings.TrimSpace(req.WorkDir),
 			Profile:           strings.TrimSpace(firstNonEmptyString(req.Model, req.Profile)),
 			LoadBalanceWeight: weight,
 			Shared:            req.Shared,
@@ -990,6 +994,7 @@ func (s *Server) hUpdateServer(w http.ResponseWriter, r *http.Request, id string
 				sv.Model = model
 				sv.Profile = model
 			}
+			sv.WorkDir = strings.TrimSpace(req.WorkDir)
 			if req.LoadBalanceWeight != nil {
 				sv.LoadBalanceWeight = *req.LoadBalanceWeight
 			}

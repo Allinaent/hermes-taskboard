@@ -17,6 +17,7 @@ func TestServerAPIStoresBackendModelAndLoadBalanceWeight(t *testing.T) {
 		"name":"OpenAI Codex",
 		"base_url":"http://127.0.0.1:8643",
 		"model":"openai-codex/gpt-5.4",
+		"workdir":"/srv/projects/haochu99",
 		"load_balance_weight":3,
 		"max_concurrent":4
 	}`)
@@ -39,13 +40,14 @@ func TestServerAPIStoresBackendModelAndLoadBalanceWeight(t *testing.T) {
 		Servers []struct {
 			ID                string `json:"id"`
 			Model             string `json:"model"`
+			WorkDir           string `json:"workdir"`
 			LoadBalanceWeight int    `json:"load_balance_weight"`
 		} `json:"servers"`
 	}
 	if err := json.Unmarshal(w.Body.Bytes(), &got); err != nil {
 		t.Fatal(err)
 	}
-	if len(got.Servers) != 1 || got.Servers[0].Model != "openai-codex/gpt-5.4" || got.Servers[0].LoadBalanceWeight != 3 {
+	if len(got.Servers) != 1 || got.Servers[0].Model != "openai-codex/gpt-5.4" || got.Servers[0].WorkDir != "/srv/projects/haochu99" || got.Servers[0].LoadBalanceWeight != 3 {
 		t.Fatalf("server DTO = %#v", got.Servers)
 	}
 }

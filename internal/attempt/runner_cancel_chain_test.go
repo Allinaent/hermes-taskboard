@@ -33,11 +33,12 @@ import (
 //   - returns 404 "Previous response not found" for ids that were never
 //     completed (e.g. cancelled mid-stream), mirroring real Hermes behavior
 type fakeHermes struct {
-	mu          sync.Mutex
-	completed   map[string]bool // ids Hermes would keep as chain anchors
-	seenPrevIDs []string        // previous_response_id received on each call
-	seenInputs  []any           // input payload received on each call
-	nextID      atomic.Int32
+	mu           sync.Mutex
+	completed    map[string]bool  // ids Hermes would keep as chain anchors
+	seenPrevIDs  []string         // previous_response_id received on each call
+	seenInputs   []any            // input payload received on each call
+	seenMetadata []map[string]any // request metadata received on each call
+	nextID       atomic.Int32
 	// mode controls the next stream's outcome: "complete", "failed", or "cancel".
 	// In "cancel" mode the handler sends response.created then hangs until
 	// the HTTP client (runner) disconnects — simulating the user hitting Stop.
@@ -74,6 +75,12 @@ func (f *fakeHermes) inputs() []any {
 	return append([]any(nil), f.seenInputs...)
 }
 
+func (f *fakeHermes) metadata() []map[string]any {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]map[string]any(nil), f.seenMetadata...)
+}
+
 func (f *fakeHermes) markCompleted(id string) {
 	f.mu.Lock()
 	f.completed[id] = true
@@ -97,6 +104,8 @@ func (f *fakeHermes) handle(w http.ResponseWriter, r *http.Request) {
 	f.mu.Lock()
 	f.seenPrevIDs = append(f.seenPrevIDs, prev)
 	f.seenInputs = append(f.seenInputs, body["input"])
+	metadata, _ := body["metadata"].(map[string]any)
+	f.seenMetadata = append(f.seenMetadata, metadata)
 	mode := f.mode
 	validPrev := prev == "" || f.completed[prev]
 	f.mu.Unlock()
@@ -185,6 +194,9 @@ func newHarness(t *testing.T) *testHarness {
 	users := userdir.New(dir, cfg.Secret())
 	if err := users.Create(&userdir.UserConfig{
 		Username: testUsername, PasswordHash: "x", IsAdmin: true,
+		HermesServers: []userdir.HermesServer{{
+			ID: "test-srv", BaseURL: "http://placeholder", WorkDir: "/srv/projects/haochu99",
+		}},
 	}); err != nil {
 		t.Fatalf("seed user: %v", err)
 	}
@@ -376,6 +388,21 @@ func TestLocalImageMarkdownIsSentAsInputImage(t *testing.T) {
 	decoded, err := base64.StdEncoding.DecodeString(encoded)
 	if err != nil || !bytes.Equal(decoded, imageBytes) {
 		t.Fatalf("image data mismatch: err=%v decoded=%q", err, decoded)
+	}
+}
+
+func TestBackendWorkDirIsSentAsHermesRequestMetadata(t *testing.T) {
+	h := newHarness(t)
+	attID := h.newAttempt()
+
+	h.runCompletedTurn(attID, "inspect the project")
+
+	metadata := h.fake.metadata()
+	if len(metadata) != 1 {
+		t.Fatalf("expected one request metadata object, got %#v", metadata)
+	}
+	if got := metadata[0]["hermes_workdir"]; got != "/srv/projects/haochu99" {
+		t.Fatalf("hermes_workdir = %#v, want %q", got, "/srv/projects/haochu99")
 	}
 }
 

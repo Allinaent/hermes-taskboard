@@ -1409,6 +1409,11 @@ const SettingsModal = {
                     <input type="text" v-model="editServer.model" :placeholder="$t('settings.model_placeholder')">
                     <div class="desc-hint">{{ $t('settings.model_hint') }}</div>
                   </div>
+                  <div class="form-row">
+                    <label>{{ $t('settings.workdir_label') }}</label>
+                    <input type="text" v-model="editServer.workdir" :placeholder="$t('settings.workdir_placeholder')">
+                    <div class="desc-hint">{{ $t('settings.workdir_hint') }}</div>
+                  </div>
                   <div class="form-inline">
                     <div class="form-row" style="flex:1"><label>{{ $t('settings.max_concurrent_server') }}</label><input type="number" min="1" v-model.number="editServer.max_concurrent"></div>
                     <div class="form-row" style="flex:1"><label>{{ $t('settings.load_balance_weight') }}</label><input type="number" min="1" v-model.number="editServer.load_balance_weight"><div class="desc-hint">{{ $t('settings.load_balance_weight_hint') }}</div></div>
@@ -1703,6 +1708,7 @@ API_SERVER_PORT=8642</pre>
           ...s,
           api_key: '',
           model: s.model || s.profile || 'hermes-agent',
+          workdir: s.workdir || '',
           load_balance_weight: s.load_balance_weight || 1,
           __edit: true,
         };
@@ -1710,7 +1716,7 @@ API_SERVER_PORT=8642</pre>
         this.editServer = {
           id: '', name: '', base_url: 'http://127.0.0.1:8642',
           api_key: '', is_default: false, max_concurrent: 10,
-          model: 'hermes-agent', load_balance_weight: 1,
+          model: 'hermes-agent', workdir: '', load_balance_weight: 1,
           shared: false,
         };
       }
@@ -1723,6 +1729,7 @@ API_SERVER_PORT=8642</pre>
           api_key: s.api_key || '', is_default: !!s.is_default,
           max_concurrent: s.max_concurrent || 10,
           model: (s.model || '').trim(),
+          workdir: (s.workdir || '').trim(),
           load_balance_weight: Math.max(1, Number(s.load_balance_weight) || 1),
           shared: !!s.shared,
         };
