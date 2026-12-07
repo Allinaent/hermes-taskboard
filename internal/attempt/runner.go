@@ -859,10 +859,24 @@ func (r *Runner) buildSystemPrompt(ctx context.Context, username, taskID string)
 		return base
 	}
 	task, err := st.GetTask(ctx, taskID)
-	if err != nil || task == nil || len(task.Tags) == 0 {
+	if err != nil || task == nil {
 		return base
 	}
 	var extras []string
+	doc, _ := r.FS.Get(username).LoadTaskDoc(taskID)
+	penpotTask := strings.Contains(strings.ToLower(task.Title), "penpot")
+	if doc != nil && strings.Contains(strings.ToLower(doc.Description), "penpot") {
+		penpotTask = true
+	}
+	for _, tag := range task.Tags {
+		if strings.Contains(strings.ToLower(tag), "penpot") {
+			penpotTask = true
+			break
+		}
+	}
+	if penpotTask {
+		extras = append(extras, penpotMCPSystemPrompt)
+	}
 	for _, name := range task.Tags {
 		_, t, _, ok := r.Users.TagByName(username, name)
 		if !ok {
@@ -877,6 +891,8 @@ func (r *Runner) buildSystemPrompt(ctx context.Context, username, taskID string)
 	}
 	return base + "\n\n" + strings.Join(extras, "\n\n")
 }
+
+const penpotMCPSystemPrompt = "For Penpot tasks, use the configured penpot MCP server directly: mcp.penpot.list_penpot_tools and mcp.penpot.call_penpot_tool. Do not use cua_repl, Chrome computer control, browser automation, or ask the user for Chrome-control authorization. If the Penpot plugin heartbeat is initially suspended, retry the penpot MCP call once; do not fall back to Chrome control."
 
 func (r *Runner) broadcastStateChange(attemptID string, state store.AttemptState) {
 	r.Hub.Publish("board", sse.Event{Event: "attempt.state_changed", Data: map[string]any{

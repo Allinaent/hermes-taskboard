@@ -38,6 +38,7 @@ type fakeHermes struct {
 	seenPrevIDs  []string         // previous_response_id received on each call
 	seenInputs   []any            // input payload received on each call
 	seenMetadata []map[string]any // request metadata received on each call
+	seenPrompts  []string         // instructions received on each call
 	nextID       atomic.Int32
 	// mode controls the next stream's outcome: "complete", "failed", or "cancel".
 	// In "cancel" mode the handler sends response.created then hangs until
@@ -81,6 +82,12 @@ func (f *fakeHermes) metadata() []map[string]any {
 	return append([]map[string]any(nil), f.seenMetadata...)
 }
 
+func (f *fakeHermes) prompts() []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]string(nil), f.seenPrompts...)
+}
+
 func (f *fakeHermes) markCompleted(id string) {
 	f.mu.Lock()
 	f.completed[id] = true
@@ -106,6 +113,8 @@ func (f *fakeHermes) handle(w http.ResponseWriter, r *http.Request) {
 	f.seenInputs = append(f.seenInputs, body["input"])
 	metadata, _ := body["metadata"].(map[string]any)
 	f.seenMetadata = append(f.seenMetadata, metadata)
+	prompt, _ := body["instructions"].(string)
+	f.seenPrompts = append(f.seenPrompts, prompt)
 	mode := f.mode
 	validPrev := prev == "" || f.completed[prev]
 	f.mu.Unlock()
@@ -255,6 +264,59 @@ func (h *testHarness) newAttempt() string {
 		h.t.Fatalf("save meta: %v", err)
 	}
 	return att.ID
+}
+
+func TestPenpotTaskPromptRequiresDirectMCP(t *testing.T) {
+	h := newHarness(t)
+	attemptID := h.newAttempt()
+	att, err := h.store.GetAttempt(context.Background(), attemptID)
+	if err != nil {
+		t.Fatalf("get attempt: %v", err)
+	}
+	task, err := h.store.GetTask(context.Background(), att.TaskID)
+	if err != nil {
+		t.Fatalf("get task: %v", err)
+	}
+	task.Title = "penpot首页cell样式调整"
+	if err := h.store.UpdateTask(context.Background(), task); err != nil {
+		t.Fatalf("update task: %v", err)
+	}
+
+	if err := h.runner.runOnce(context.Background(), h.username, attemptID, "继续", false); err != nil {
+		t.Fatalf("runOnce: %v", err)
+	}
+	prompts := h.fake.prompts()
+	if len(prompts) != 1 {
+		t.Fatalf("expected one system prompt, got %d", len(prompts))
+	}
+	for _, want := range []string{"penpot MCP", "cua_repl", "Chrome"} {
+		if !strings.Contains(prompts[0], want) {
+			t.Fatalf("Penpot routing prompt missing %q: %s", want, prompts[0])
+		}
+	}
+}
+
+func TestPenpotDescriptionAlsoRequiresDirectMCP(t *testing.T) {
+	h := newHarness(t)
+	attemptID := h.newAttempt()
+	att, err := h.store.GetAttempt(context.Background(), attemptID)
+	if err != nil {
+		t.Fatalf("get attempt: %v", err)
+	}
+	if err := h.fs.SaveTaskDoc(&fsstore.TaskDoc{
+		ID:          att.TaskID,
+		Description: "请在 Penpot 实时画板调整首页 Cell",
+	}); err != nil {
+		t.Fatalf("save task doc: %v", err)
+	}
+
+	if err := h.runner.runOnce(context.Background(), h.username, attemptID, "继续", false); err != nil {
+		t.Fatalf("runOnce: %v", err)
+	}
+	prompts := h.fake.prompts()
+	if len(prompts) != 1 || !strings.Contains(prompts[0], "mcp.penpot") {
+		t.Fatalf("description-based Penpot routing missing: %v", prompts)
+	}
 }
 
 func randSuffix() string {
