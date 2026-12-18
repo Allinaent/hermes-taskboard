@@ -415,11 +415,42 @@ func (s *Server) routeAttempts(w http.ResponseWriter, r *http.Request) {
 		s.hAttemptEvents(w, r, id)
 	case parts[1] == "reconnect":
 		s.hAttemptReconnect(w, r, id)
+	case parts[1] == "target":
+		s.hAttemptTarget(w, r, id)
 	case parts[1] == "undo":
 		s.hAttemptUndo(w, r, id)
 	default:
 		http.NotFound(w, r)
 	}
+}
+
+func (s *Server) hAttemptTarget(w http.ResponseWriter, r *http.Request, id string) {
+	if r.Method != "PATCH" {
+		http.Error(w, "method not allowed", 405)
+		return
+	}
+	st, username, ok := s.storeFor(w, r)
+	if !ok {
+		return
+	}
+	var req struct {
+		ServerID string `json:"server_id"`
+		Model    string `json:"model"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || strings.TrimSpace(req.ServerID) == "" {
+		writeErr(w, 400, errors.New("server_id required"))
+		return
+	}
+	if err := s.Runner.SwitchAttemptTarget(r.Context(), username, id, req.ServerID, req.Model); err != nil {
+		writeErr(w, 400, err)
+		return
+	}
+	a, err := st.GetAttempt(r.Context(), id)
+	if err != nil {
+		writeErr(w, 500, err)
+		return
+	}
+	writeJSON(w, 200, map[string]any{"ok": true, "attempt": a})
 }
 
 // hAttemptUndo truncates the event log at a given sequence number and
@@ -918,6 +949,13 @@ func (s *Server) routeServers(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	id := parts[0]
+	if len(parts) > 1 && (parts[1] == "models" || parts[1] == "test") {
+		me := auth.UserFromContext(r.Context())
+		if _, _, usable, found := s.Users.FindServer(me.Username, id); !usable || !found {
+			writeErr(w, 404, errors.New("backend not available"))
+			return
+		}
+	}
 	switch {
 	case len(parts) == 1:
 		switch r.Method {

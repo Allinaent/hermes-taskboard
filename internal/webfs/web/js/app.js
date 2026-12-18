@@ -28,6 +28,7 @@ import { renderMarkdown as markdown, renderMarkdown } from './markdown.js';
 import { TagInput } from './tag-input.js';
 import { DependencyPicker } from './dependency-picker.js';
 import { SchedulePicker } from './schedule-picker.js';
+import { ConversationModel, switchConversation, selectedConversation } from './attempt-routing.js';
 
 registerPWA();
 
@@ -289,7 +290,7 @@ const NewTaskModal = {
     return {
       form: {
         title: '', description: '', priority: 3, trigger_mode: 'auto',
-        preferred_server: '', tags: [], dependencies: [],
+        preferred_server: this.$root.state.servers.find(s => s.is_default)?.id ?? '', tags: [], dependencies: [],
       },
       // Auto-fullscreen on phones (< 768 px) to mirror TaskModal's
       // behaviour — the small-window mode wastes too much real
@@ -460,17 +461,46 @@ function chatFileSnippet(file, url, counters) {
 // Expects the consuming component to define:
 //   data: activeAttemptId, ref: eventStream, ref: messageInput, ref: imgPicker
 const chatInputMixin = {
+  components: { ConversationModel },
   data() {
     return {
       input: '',
+      switchingModel: false,
       uploadingImages: false,
       chatDragOver: false,
     };
   },
   computed: {
     chatUploadAccept() { return CHAT_UPLOAD_ACCEPT; },
+    selectionKey() { return 'attempt:' + this.$root.state.auth.user?.username + ':' + this.taskId; },
+  },
+  watch: {
+    activeAttemptId(id) {
+      if (id && this.currentAttempt?.task_id === this.taskId) localStorage.setItem(this.selectionKey, id);
+    },
   },
   methods: {
+    restoreAttempt() {
+      const remembered = localStorage.getItem(this.selectionKey);
+      this.activeAttemptId = selectedConversation(this.attempts, this.activeAttemptId, remembered);
+    },
+    async selectModel(option) {
+      if (this.switchingModel || !this.currentAttempt) return;
+      const id = this.activeAttemptId;
+      this.switchingModel = true;
+      try {
+        const saved = await switchConversation(api, id, option.server, option.model);
+        const attempt = this.attempts.find(a => a.id === id);
+        if (!attempt) return;
+        attempt.server_id = saved.server_id;
+        attempt.model = saved.model;
+        if (id === this.activeAttemptId) this.$refs.messageInput?.focus({ preventScroll: true });
+      } catch (e) {
+        toast(t('toast.error', { err: e.message }), 'error');
+      } finally {
+        this.switchingModel = false;
+      }
+    },
     onInputKeydown(e) {
       if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) {
         e.preventDefault();
@@ -478,7 +508,7 @@ const chatInputMixin = {
       }
     },
     async sendMsg() {
-      if (!this.input.trim() || !this.activeAttemptId) return;
+      if (!this.input.trim() || !this.currentAttempt || this.switchingModel) return;
       const text = this.input;
       this.input = '';
       this.$nextTick(() => this.autoGrowInput());
@@ -950,12 +980,14 @@ const TaskModal = {
               </div>
               <div class="attempt-content">
                 <event-stream ref="eventStream" :attempt-id="activeAttemptId" :attempt-state="currentAttempt && currentAttempt.state"
-                              @undo-user-message="onUndoUserMessage"></event-stream>
-                <div v-if="activeAttemptId" class="input-area"
+                              :switching-model="switchingModel" @undo-user-message="onUndoUserMessage"></event-stream>
+                <div v-if="currentAttempt" class="input-area"
                      :class="{'chat-drag-over': chatDragOver}"
                      @dragover.prevent="chatDragOver = true"
                      @dragleave.prevent="chatDragOver = false"
                      @drop.prevent="onChatDrop">
+                  <conversation-model :key="currentAttempt.id" :attempt="currentAttempt" :task="task" :servers="$root.state.servers"
+                                      :saving="switchingModel" @select="selectModel" />
                   <div class="input-bar">
                     <textarea ref="messageInput"
                               class="message-input"
@@ -981,7 +1013,7 @@ const TaskModal = {
                            type="file" :accept="chatUploadAccept" multiple
                            ref="imgPicker" style="display:none"
                            @change="onChatImagePick">
-                    <button class="primary" @click="sendMsg">{{ $t('action.send') }}</button>
+                    <button class="primary" :disabled="switchingModel" @click="sendMsg">{{ $t('action.send') }}</button>
                     <button v-if="!confirmStop" class="danger" @click="confirmStop = true">
                       {{ $t('action.stop') }}
                     </button>
@@ -1097,9 +1129,7 @@ const TaskModal = {
           if (seq !== this._loadSeq) return;
           this.attempts = (ar.attempts || []).sort((a, b) => String(a.started_at || '').localeCompare(String(b.started_at || '')));
           this.attemptsHasMore = !!ar.has_more;
-          if (!this.activeAttemptId || !this.attempts.some((a) => a.id === this.activeAttemptId)) {
-            this.activeAttemptId = this.attempts.length ? this.attempts[this.attempts.length - 1].id : null;
-          }
+          this.restoreAttempt();
           this.listOpen = this.attempts.length > 1;
           this.$nextTick(() => {
             this.onModalBodyScroll();
@@ -2114,15 +2144,17 @@ const ChatWorkspace = {
         <!-- Event stream fills the middle -->
         <div class="chat-stream-area">
           <event-stream ref="eventStream" :attempt-id="activeAttemptId" :attempt-state="currentAttempt && currentAttempt.state"
-                        @undo-user-message="onUndoUserMessage" />
+                        :switching-model="switchingModel" @undo-user-message="onUndoUserMessage" />
         </div>
 
         <!-- Pinned input bar at bottom -->
-        <div v-if="activeAttemptId" class="chat-input-area"
+        <div v-if="currentAttempt" class="chat-input-area"
              :class="{'chat-drag-over': chatDragOver}"
              @dragover.prevent="chatDragOver = true"
              @dragleave.prevent="chatDragOver = false"
              @drop.prevent="onChatDrop">
+          <conversation-model :key="currentAttempt.id" :attempt="currentAttempt" :task="task" :servers="$root.state.servers"
+                              :saving="switchingModel" @select="selectModel" />
           <div class="input-bar">
             <textarea ref="messageInput" class="message-input" v-model="input"
                       rows="1" :placeholder="$t('placeholder.send_message')"
@@ -2135,7 +2167,7 @@ const ChatWorkspace = {
             </button>
             <input v-if="$root.imageUploadEnabled" type="file" :accept="chatUploadAccept" multiple
                    ref="imgPicker" style="display:none" @change="onChatImagePick">
-            <button class="primary" @click="sendMsg">{{ $t('action.send') }}</button>
+            <button class="primary" :disabled="switchingModel" @click="sendMsg">{{ $t('action.send') }}</button>
             <button v-if="!confirmStop" class="danger" @click="confirmStop = true">{{ $t('action.stop') }}</button>
             <button v-else class="danger" @click="cancelAttempt">{{ $t('action.confirm_stop') }}</button>
           </div>
@@ -2207,9 +2239,7 @@ const ChatWorkspace = {
           if (seq !== this._loadSeq) return;
           this.attempts = (ar.attempts || []).sort((a, b) => String(a.started_at || '').localeCompare(String(b.started_at || '')));
           this.attemptsHasMore = !!ar.has_more;
-          if (!this.activeAttemptId || !this.attempts.some((a) => a.id === this.activeAttemptId)) {
-            this.activeAttemptId = this.attempts.length ? this.attempts[this.attempts.length - 1].id : null;
-          }
+          this.restoreAttempt();
           this.listOpen = this.attempts.length > 1;
         })
         .catch((e) => { if (seq === this._loadSeq) toast(t('toast.error', { err: e.message }), 'error'); })
@@ -2526,11 +2556,6 @@ const App = {
       <chat-view v-else></chat-view>
 
       <help-modal v-if="state.showHelp" @close="state.showHelp = false"></help-modal>
-
-      <!-- Mobile floating action button -->
-      <button v-if="isMobile" class="new-task-fab primary"
-              :title="$t('action.new_task')"
-              @click="state.showNewTask = true">＋</button>
 
       <task-modal v-if="state.openTaskId"
                   :task-id="state.openTaskId"

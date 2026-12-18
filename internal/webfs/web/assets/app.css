@@ -79,6 +79,15 @@ button.danger { background: var(--danger); color: white; border-color: var(--dan
 button.small { padding: 3px 8px; font-size: 12px; }
 button.icon { padding: 6px 8px; }
 
+.conversation-model {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px;
+  margin-bottom: 6px; color: var(--text-dim); font-size: 12px;
+}
+.conversation-model label { display: flex; align-items: center; gap: 6px; min-width: 0; white-space: nowrap; }
+.conversation-model select { min-width: 0; max-width: 28em; padding: 5px 8px; font-size: 13px; cursor: pointer; }
+.conversation-model select:disabled { cursor: default; }
+.conversation-model .model-error { color: var(--danger); overflow-wrap: anywhere; }
+
 .required { color: var(--danger); }
 
 /* ---------- Top bar ---------- */

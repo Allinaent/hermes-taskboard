@@ -19,7 +19,7 @@ export const EventStream = {
   // continue-pill knows when to surface itself. Decoupled from any
   // local state lookup so the pill flips on/off as the SSE stream
   // updates the parent's attempts array.
-  props: ['attemptId', 'attemptState'],
+  props: ['attemptId', 'attemptState', 'switchingModel'],
   emits: ['send-continue', 'undo-user-message'],
   data() {
     return {
@@ -56,6 +56,7 @@ export const EventStream = {
     // We hide the pill while the attempt is `running`/`queued`
     // because the typing indicator is already covering those.
     canSendContinue() {
+      if (this.switchingModel) return false;
       const s = this.attemptState;
       return s === 'needs_input' || s === 'completed' || s === 'failed' || s === 'cancelled';
     },
@@ -471,8 +472,11 @@ export const EventStream = {
             out.push({ kind: 'user', text: e.input || '', ts: e.ts, key: 'u' + e.seq, seq: e.seq });
           } else if (e.event === 'system_prompt_sent') {
             out.push({ kind: 'system', label: '— sent system prompt (' + (e.length || 0) + ' chars) —', ts: e.ts, key: 'sp' + e.seq });
+          } else if (e.event === 'backend_switched') {
+            out.push({ kind: 'system', label: e.from_server_id + ' · ' + e.from_model + ' → ' + e.to_server_id + ' · ' + e.to_model, ts: e.ts, key: 'target' + e.seq });
           } else if (e.event === 'run_start') {
-            out.push({ kind: 'system', label: '— run started —', ts: e.ts, key: 'rs' + e.seq });
+            const target = e.model ? ' · ' + e.server_id + ' / ' + e.model : '';
+            out.push({ kind: 'system', label: '— run started' + target + ' —', ts: e.ts, key: 'rs' + e.seq });
           } else if (e.event === 'run_end') {
             out.push({ kind: 'system', label: '— run ended —', ts: e.ts, key: 're' + e.seq });
           } else if (e.event === 'error') {

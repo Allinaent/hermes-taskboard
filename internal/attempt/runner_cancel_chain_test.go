@@ -34,11 +34,12 @@ import (
 //     completed (e.g. cancelled mid-stream), mirroring real Hermes behavior
 type fakeHermes struct {
 	mu           sync.Mutex
-	completed    map[string]bool  // ids Hermes would keep as chain anchors
-	seenPrevIDs  []string         // previous_response_id received on each call
-	seenInputs   []any            // input payload received on each call
-	seenMetadata []map[string]any // request metadata received on each call
-	seenPrompts  []string         // instructions received on each call
+	completed    map[string]bool    // ids Hermes would keep as chain anchors
+	seenPrevIDs  []string           // previous_response_id received on each call
+	seenInputs   []any              // input payload received on each call
+	seenHistory  [][]map[string]any // explicit conversation_history received on each call
+	seenMetadata []map[string]any   // request metadata received on each call
+	seenPrompts  []string           // instructions received on each call
 	nextID       atomic.Int32
 	// mode controls the next stream's outcome: "complete", "failed", or "cancel".
 	// In "cancel" mode the handler sends response.created then hangs until
@@ -76,6 +77,14 @@ func (f *fakeHermes) inputs() []any {
 	return append([]any(nil), f.seenInputs...)
 }
 
+func (f *fakeHermes) histories() [][]map[string]any {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	out := make([][]map[string]any, len(f.seenHistory))
+	copy(out, f.seenHistory)
+	return out
+}
+
 func (f *fakeHermes) metadata() []map[string]any {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -111,6 +120,15 @@ func (f *fakeHermes) handle(w http.ResponseWriter, r *http.Request) {
 	f.mu.Lock()
 	f.seenPrevIDs = append(f.seenPrevIDs, prev)
 	f.seenInputs = append(f.seenInputs, body["input"])
+	var history []map[string]any
+	if raw, ok := body["conversation_history"].([]any); ok {
+		for _, item := range raw {
+			if message, ok := item.(map[string]any); ok {
+				history = append(history, message)
+			}
+		}
+	}
+	f.seenHistory = append(f.seenHistory, history)
 	metadata, _ := body["metadata"].(map[string]any)
 	f.seenMetadata = append(f.seenMetadata, metadata)
 	prompt, _ := body["instructions"].(string)
@@ -465,6 +483,158 @@ func TestBackendWorkDirIsSentAsHermesRequestMetadata(t *testing.T) {
 	}
 	if got := metadata[0]["hermes_workdir"]; got != "/srv/projects/haochu99" {
 		t.Fatalf("hermes_workdir = %#v, want %q", got, "/srv/projects/haochu99")
+	}
+}
+
+func TestSwitchAttemptTargetKeepsAttemptAndReplaysConversation(t *testing.T) {
+	h := newHarness(t)
+	ctx := context.Background()
+	if err := h.runner.Users.Mutate(h.username, func(u *userdir.UserConfig) error {
+		u.HermesServers = []userdir.HermesServer{
+			{ID: "old-backend", BaseURL: h.httpSrv.URL, Model: "old-model", MaxConcurrent: 10},
+			{ID: "new-backend", BaseURL: h.httpSrv.URL, Model: "new-model", MaxConcurrent: 10},
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	h.runner.Pool.Reload([]hermes.PoolEntry{
+		{ID: "old-backend", BaseURL: h.httpSrv.URL},
+		{ID: "new-backend", BaseURL: h.httpSrv.URL},
+	})
+	task := &store.Task{ID: "switch-task-" + randSuffix(), Title: "switch model", Status: store.StatusVerify}
+	if err := h.store.CreateTask(ctx, task); err != nil {
+		t.Fatal(err)
+	}
+	attempt := &store.Attempt{
+		ID: "switch-attempt-" + randSuffix(), TaskID: task.ID,
+		ServerID: "old-backend", Model: "old-model", State: store.AttemptCompleted,
+	}
+	if err := h.store.CreateAttempt(ctx, attempt); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.fs.SaveAttemptMeta(&store.AttemptMeta{
+		ID: attempt.ID, TaskID: task.ID, ServerID: attempt.ServerID, Model: attempt.Model,
+		Session: store.AttemptSession{ConversationID: attempt.ID, LatestResponseID: "old-response-id"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	for _, event := range []map[string]any{
+		{"kind": "system", "event": "user_message", "input": "remember ORANGE-427"},
+		{"kind": "hermes", "data": map[string]any{"type": "response.output_text.done", "text": "I will remember ORANGE-427"}},
+	} {
+		if _, err := h.fs.AppendEvent(attempt.ID, event); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	if err := h.runner.SwitchAttemptTarget(ctx, h.username, attempt.ID, "new-backend", ""); err != nil {
+		t.Fatalf("SwitchAttemptTarget: %v", err)
+	}
+	attempts, _, err := h.store.ListAttemptsForTask(ctx, task.ID, 0, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(attempts) != 1 || attempts[0].ID != attempt.ID {
+		t.Fatalf("switch created or replaced an Attempt: %#v", attempts)
+	}
+	if attempts[0].ServerID != "new-backend" || attempts[0].Model != "new-model" {
+		t.Fatalf("attempt target = %s/%s, want new-backend/new-model", attempts[0].ServerID, attempts[0].Model)
+	}
+	meta, err := h.fs.LoadAttemptMeta(attempt.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if meta.Session.LatestResponseID != "" {
+		t.Fatalf("old backend response id survived switch: %q", meta.Session.LatestResponseID)
+	}
+	if len(meta.MigratedHistory) != 2 {
+		t.Fatalf("migrated history = %#v", meta.MigratedHistory)
+	}
+
+	h.runCompletedTurn(attempt.ID, "what codeword did I give you?")
+	histories := h.fake.histories()
+	if len(histories) != 1 {
+		t.Fatalf("expected one request with replay, got %#v", histories)
+	}
+	encoded, _ := json.Marshal(histories[0])
+	if !bytes.Contains(encoded, []byte("ORANGE-427")) {
+		t.Fatalf("switched Attempt lost context: %s", encoded)
+	}
+	if seen := h.fake.seen(); len(seen) != 1 || seen[0] != "" {
+		t.Fatalf("switched Attempt reused old backend response id: %#v", seen)
+	}
+}
+
+func TestExpiredChainKeepsImportedAndLocalTurnsExactlyOnce(t *testing.T) {
+	h := newHarness(t)
+	id := h.newAttempt()
+	meta, _ := h.fs.LoadAttemptMeta(id)
+	meta.MigratedHistory = []map[string]any{{"role": "user", "content": "original codeword"}, {"role": "assistant", "content": "original answer"}}
+	meta.Session.LatestResponseID = "expired"
+	if err := h.fs.SaveAttemptMeta(meta); err != nil {
+		t.Fatal(err)
+	}
+	for _, event := range []map[string]any{
+		{"kind": "system", "event": "conversation_migrated", "message_count": 2},
+		{"kind": "system", "event": "user_message", "input": "decision"},
+		{"kind": "hermes", "data": map[string]any{"type": "response.output_text.done", "text": "local answer"}},
+		{"kind": "system", "event": "user_message", "input": "decision"},
+	} {
+		if _, err := h.fs.AppendEvent(id, event); err != nil {
+			t.Fatal(err)
+		}
+	}
+	h.runCompletedTurn(id, "decision")
+	histories := h.fake.histories()
+	if len(histories) != 2 || len(histories[1]) != 4 {
+		t.Fatalf("404 retry must carry the imported prefix and earlier turns, not repeat the new question: %v", histories)
+	}
+	for i, text := range []string{"original codeword", "original answer", "decision", "local answer"} {
+		if histories[1][i]["content"] != text {
+			t.Fatalf("retry history: %v", histories[1])
+		}
+	}
+}
+
+func TestMigratedConversationHistoryIsBoundedAndKeepsLatestConclusion(t *testing.T) {
+	h := newHarness(t)
+	sourceID := "large-source-" + randSuffix()
+	if err := h.fs.SaveAttemptMeta(&store.AttemptMeta{ID: sourceID}); err != nil {
+		t.Fatal(err)
+	}
+	events := []map[string]any{{"kind": "system", "event": "user_message", "input": "initial-goal: preserve this"}}
+	for i := 0; i < 20; i++ {
+		events = append(events,
+			map[string]any{"kind": "hermes", "data": map[string]any{"type": "response.output_text.done", "text": fmt.Sprintf("old-%02d:%s", i, strings.Repeat("x", migratedHistoryMessageCap))}},
+			map[string]any{"kind": "system", "event": "user_message", "input": fmt.Sprintf("old-user-%02d", i)},
+		)
+	}
+	events = append(events,
+		map[string]any{"kind": "system", "event": "user_message", "input": "latest-user: deploy admin now"},
+		map[string]any{"kind": "hermes", "data": map[string]any{"type": "response.output_text.done", "text": "latest-assistant: build already passed"}},
+	)
+	for _, event := range events {
+		if _, err := h.fs.AppendEvent(sourceID, event); err != nil {
+			t.Fatal(err)
+		}
+	}
+	history, err := h.runner.migratedConversationHistory(h.username, sourceID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	total := 0
+	encoded, _ := json.Marshal(history)
+	for _, message := range history {
+		total += len([]rune(fmt.Sprint(message["content"])))
+	}
+	if total > migratedHistoryMaxChars {
+		t.Fatalf("migrated history chars=%d exceeds budget=%d", total, migratedHistoryMaxChars)
+	}
+	for _, want := range []string{"initial-goal", "latest-user", "latest-assistant"} {
+		if !bytes.Contains(encoded, []byte(want)) {
+			t.Fatalf("bounded history missing %q: %s", want, encoded)
+		}
 	}
 }
 

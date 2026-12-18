@@ -25,20 +25,17 @@ import (
 
 // ResponseRequest is the input to CreateResponse.
 //
-// Conversation and PreviousResponseID together pin the new run to the same
-// Hermes session state. PreviousResponseID is the one OpenAI's Responses
-// API actually uses for chaining — Conversation is more of a tag. We send
-// both so Hermes has every hint we can give it to pick up where the last
-// turn left off; without PreviousResponseID a follow-up "continue" on an
-// existing Attempt lands as a cold start.
+// Use exactly one history source: a bounded transcript when changing servers,
+// a previous response ID within a server, or a new conversation tag.
 type ResponseRequest struct {
-	Conversation       string
-	PreviousResponseID string
-	Model              string
-	WorkDir            string
-	Input              any
-	SystemPrompt       string
-	Stream             bool
+	Conversation        string
+	PreviousResponseID  string
+	ConversationHistory []map[string]any
+	Model               string
+	WorkDir             string
+	Input               any
+	SystemPrompt        string
+	Stream              bool
 }
 
 // ResponseCreateResult is the minimal info we need from a response creation.
@@ -61,6 +58,7 @@ type HealthStatus struct {
 
 type Model struct {
 	ID     string         `json:"id"`
+	Root   string         `json:"root,omitempty"` // resolved model; ID is the routable alias
 	Object string         `json:"object,omitempty"`
 	Raw    map[string]any `json:"-"`
 }
@@ -159,8 +157,9 @@ func (c *Client) Models(ctx context.Context) ([]Model, error) {
 	out := []Model{}
 	for _, m := range wrap.Data {
 		id, _ := m["id"].(string)
+		root, _ := m["root"].(string)
 		obj, _ := m["object"].(string)
-		out = append(out, Model{ID: id, Object: obj, Raw: m})
+		out = append(out, Model{ID: id, Root: root, Object: obj, Raw: m})
 	}
 	return out, nil
 }
@@ -178,7 +177,9 @@ func (c *Client) CreateResponse(ctx context.Context, req ResponseRequest) (*Resp
 	// Prefer previous_response_id when we have one (it pins the exact
 	// ancestor turn); fall back to the conversation tag on the very first
 	// turn of an Attempt where there's nothing yet to chain from.
-	if req.PreviousResponseID != "" {
+	if len(req.ConversationHistory) > 0 {
+		body["conversation_history"] = req.ConversationHistory
+	} else if req.PreviousResponseID != "" {
 		body["previous_response_id"] = req.PreviousResponseID
 	} else if req.Conversation != "" {
 		body["conversation"] = req.Conversation

@@ -14,6 +14,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -42,9 +43,10 @@ type Runner struct {
 	healthMu    sync.Mutex
 	healthCache map[string]backendHealth
 
-	mu      sync.Mutex
-	active  map[string]*runCtx // attempt_id → live context
-	startMu sync.Mutex
+	mu       sync.Mutex
+	active   map[string]*runCtx // attempt_id → live context
+	startMu  sync.Mutex
+	targetMu sync.Mutex // serialize target changes with follow-up admission, never with an upstream call
 }
 
 type runCtx struct {
@@ -61,6 +63,11 @@ type backendHealth struct {
 }
 
 const backendHealthTTL = 30 * time.Second
+
+const (
+	migratedHistoryMaxChars   = 240_000
+	migratedHistoryMessageCap = 24_000
+)
 
 func New(cfg *config.Store, stores *store.Manager, fs *fsstore.Manager, users *userdir.Manager, pool *hermes.Pool, hub *sse.Hub, b *board.Service) *Runner {
 	return &Runner{
@@ -154,7 +161,7 @@ func (r *Runner) kickRestartAutoContinue(ctx context.Context, st *store.Store, f
 	// Pick the recovery input: "continue" when prior turns are on record;
 	// otherwise rebuild the original task prompt so Hermes has context.
 	var input, kind string
-	if meta.Session.LatestResponseID != "" {
+	if meta.Session.LatestResponseID != "" || len(meta.MigratedHistory) != 0 {
 		input = AutoResumeMessage
 		kind = "continue"
 	} else {
@@ -297,6 +304,97 @@ func (r *Runner) resumeLoop(ctx context.Context, username, attemptID, runID stri
 // fully determines which Hermes profile the run targets (each API
 // server is tied to exactly one profile per Hermes docs).
 func (r *Runner) Start(ctx context.Context, username, taskID, serverID string) (*store.Attempt, error) {
+	return r.start(ctx, username, taskID, serverID)
+}
+
+// SwitchAttemptTarget changes only the selected conversation. Model routes
+// share a Hermes response store within a server, but not across servers.
+func (r *Runner) SwitchAttemptTarget(ctx context.Context, username, attemptID, serverID, model string) error {
+	serverID, model = strings.TrimSpace(serverID), strings.TrimSpace(model)
+	_, sv, usable, found := r.Users.FindServer(username, serverID)
+	if !found || !usable || serverID == "" {
+		return errors.New("backend not available")
+	}
+	if model == "" {
+		// Older clients sent only server_id to select the connection default.
+		model = serverModel(sv)
+	} else {
+		client, err := r.Pool.Get(serverID)
+		if err != nil {
+			return err
+		}
+		checkCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+		defer cancel()
+		models, err := client.Models(checkCtx)
+		if err != nil {
+			return errors.New("cannot verify backend model list")
+		}
+		// Unknown model names can silently fall back to the gateway default.
+		if !slices.ContainsFunc(models, func(m hermes.Model) bool { return m.ID == model }) {
+			return fmt.Errorf("model %q is not advertised by %s", model, serverID)
+		}
+	}
+	r.targetMu.Lock()
+	defer r.targetMu.Unlock()
+	r.mu.Lock()
+	_, active := r.active[attemptID]
+	r.mu.Unlock()
+	if active {
+		return errors.New("stop the active attempt before switching model")
+	}
+	st, err := r.Stores.Get(username)
+	if err != nil {
+		return err
+	}
+	att, err := st.GetAttempt(ctx, attemptID)
+	if err != nil {
+		return err
+	}
+	if att.State != store.AttemptCompleted && att.State != store.AttemptFailed && att.State != store.AttemptCancelled {
+		return errors.New("wait for this turn to finish before switching model")
+	}
+	fs := r.FS.Get(username)
+	meta, err := fs.LoadAttemptMeta(attemptID)
+	if err != nil || meta == nil || meta.ID != att.ID || meta.TaskID != att.TaskID {
+		return errors.New("attempt metadata unavailable")
+	}
+	oldServerID, oldModel := att.ServerID, att.Model
+	if serverID == oldServerID && oldModel == model {
+		return nil
+	}
+	replayed := 0
+	if serverID != oldServerID || meta.Session.LatestResponseID == "" {
+		history, err := r.migratedConversationHistory(username, attemptID)
+		if err != nil {
+			return err
+		}
+		if len(history) == 0 {
+			return errors.New("attempt has no replayable conversation")
+		}
+		replayed = len(history)
+		meta.MigratedHistory = history
+		meta.Session.LatestResponseID = ""
+	}
+	if err := st.UpdateAttemptTarget(ctx, attemptID, sv.ID, model); err != nil {
+		return err
+	}
+	meta.ServerID = sv.ID
+	meta.Model = model
+	meta.Session.CurrentRunID = ""
+	if err := fs.SaveAttemptMeta(meta); err != nil {
+		return errors.Join(err, st.UpdateAttemptTarget(context.WithoutCancel(ctx), attemptID, oldServerID, oldModel))
+	}
+	r.logSystemEvent(username, attemptID, "backend_switched", map[string]any{
+		"from_server_id": oldServerID,
+		"from_model":     oldModel,
+		"to_server_id":   sv.ID,
+		"to_model":       model,
+		"message_count":  replayed,
+	})
+	return nil
+}
+
+func (r *Runner) start(ctx context.Context, username, taskID, serverID string) (*store.Attempt, error) {
 	r.startMu.Lock()
 	defer r.startMu.Unlock()
 
@@ -382,8 +480,95 @@ func (r *Runner) Start(ctx context.Context, username, taskID, serverID string) (
 	return att, nil
 }
 
+func (r *Runner) migratedConversationHistory(username, sourceAttemptID string) ([]map[string]any, error) {
+	return r.replayHistory(username, sourceAttemptID, "")
+}
+
+// Imported attempts have a prefix not represented in their local event log.
+// Keep that prefix separate from snapshots made by later in-place switches.
+func (r *Runner) replayHistory(username, sourceAttemptID, currentInput string) ([]map[string]any, error) {
+	fs := r.FS.Get(username)
+	events, err := fs.ReadEventsRange(sourceAttemptID, 0, 0)
+	if err != nil {
+		return nil, err
+	}
+	messages := make([]map[string]any, 0)
+	if len(events) > 0 && events[0]["event"] == "conversation_migrated" {
+		meta, err := fs.LoadAttemptMeta(sourceAttemptID)
+		if err != nil || meta == nil {
+			return nil, errors.New("imported conversation unavailable")
+		}
+		n, _ := events[0]["message_count"].(float64)
+		if n > 0 && int(n) <= len(meta.MigratedHistory) {
+			messages = append(messages, meta.MigratedHistory[:int(n)]...)
+		}
+	}
+	for _, event := range events {
+		if event["event"] == "user_message" {
+			if text, ok := event["input"].(string); ok && strings.TrimSpace(text) != "" {
+				messages = append(messages, map[string]any{"role": "user", "content": capMigratedMessage(text)})
+			}
+			continue
+		}
+		data, _ := event["data"].(map[string]any)
+		if data["type"] != "response.output_text.done" {
+			continue
+		}
+		if text, ok := data["text"].(string); ok && strings.TrimSpace(text) != "" {
+			messages = append(messages, map[string]any{"role": "assistant", "content": capMigratedMessage(text)})
+		}
+	}
+	// SendMessage logs the current input before dispatch. On a stale ID, it
+	// belongs only in input, not in both input and conversation_history.
+	if currentInput != "" && len(messages) > 0 {
+		last := messages[len(messages)-1]
+		if last["role"] == "user" && last["content"] == capMigratedMessage(currentInput) {
+			messages = messages[:len(messages)-1]
+		}
+	}
+	return boundMigratedHistory(messages, migratedHistoryMaxChars), nil
+}
+
+func capMigratedMessage(text string) string {
+	runes := []rune(text)
+	if len(runes) <= migratedHistoryMessageCap {
+		return text
+	}
+	marker := "\n...[truncated for backend migration]...\n"
+	markerRunes := []rune(marker)
+	half := (migratedHistoryMessageCap - len(markerRunes)) / 2
+	return string(runes[:half]) + marker + string(runes[len(runes)-half:])
+}
+
+func boundMigratedHistory(messages []map[string]any, maxChars int) []map[string]any {
+	if len(messages) == 0 || maxChars <= 0 {
+		return nil
+	}
+	first := messages[0]
+	firstText, _ := first["content"].(string)
+	total := len([]rune(firstText))
+	start := len(messages)
+	for i := len(messages) - 1; i >= 1; i-- {
+		text, _ := messages[i]["content"].(string)
+		size := len([]rune(text))
+		if total+size > maxChars {
+			break
+		}
+		total += size
+		start = i
+	}
+	kept := make([]map[string]any, 0, 1+len(messages)-start)
+	kept = append(kept, first)
+	if start < len(messages) {
+		kept = append(kept, messages[start:]...)
+	}
+	return kept
+}
+
 // SendMessage enqueues a user message.
 func (r *Runner) SendMessage(ctx context.Context, username, attemptID, text string) error {
+	r.targetMu.Lock()
+	defer r.targetMu.Unlock()
 	st, err := r.Stores.Get(username)
 	if err != nil {
 		return err
@@ -551,8 +736,14 @@ func (r *Runner) runOnce(ctx context.Context, username, attemptID, input string,
 		Input:        reqInput,
 		Stream:       true,
 	}
-	if meta, _ := fs.LoadAttemptMeta(attemptID); meta != nil && meta.Session.LatestResponseID != "" {
+	meta, err := fs.LoadAttemptMeta(attemptID)
+	if err != nil || meta == nil || meta.ServerID != att.ServerID || meta.Model != att.Model {
+		return errors.New("attempt target metadata unavailable or inconsistent")
+	}
+	if meta.Session.LatestResponseID != "" {
 		req.PreviousResponseID = meta.Session.LatestResponseID
+	} else if len(meta.MigratedHistory) > 0 {
+		req.ConversationHistory = meta.MigratedHistory
 	}
 	req.SystemPrompt = r.buildSystemPrompt(ctx, username, att.TaskID)
 	if req.SystemPrompt != "" {
@@ -569,11 +760,17 @@ func (r *Runner) runOnce(ctx context.Context, username, attemptID, input string,
 				"previous_response_id": req.PreviousResponseID,
 				"err":                  err.Error(),
 			})
-			if meta, _ := fs.LoadAttemptMeta(attemptID); meta != nil {
-				meta.Session.LatestResponseID = ""
-				_ = fs.SaveAttemptMeta(meta)
+			history, historyErr := r.replayHistory(username, attemptID, input)
+			if historyErr != nil {
+				return historyErr
+			}
+			meta.Session.LatestResponseID = ""
+			meta.MigratedHistory = history
+			if saveErr := fs.SaveAttemptMeta(meta); saveErr != nil {
+				return saveErr
 			}
 			req.PreviousResponseID = ""
+			req.ConversationHistory = history
 			res, err = client.CreateResponse(ctx, req)
 		}
 		if err != nil {
@@ -597,6 +794,8 @@ func (r *Runner) runOnce(ctx context.Context, username, attemptID, input string,
 		}
 	}
 	r.logSystemEvent(username, attemptID, "run_start", map[string]any{
+		"server_id":            att.ServerID,
+		"model":                req.Model,
 		"run_id":               runID,
 		"response_id":          res.ResponseID,
 		"previous_response_id": req.PreviousResponseID,
