@@ -214,10 +214,9 @@ func TestResumeOrphansRebuildsInitialWhenNoPriorResponse(t *testing.T) {
 }
 
 // ResumeOrphans — once an attempt has burned AutoResumeMaxRetries of
-// auto-continues across successive restarts, give up and mark it
-// Failed. Prevents a permanently broken conversation from looping
-// forever every time the process cycles.
-func TestResumeOrphansFailsWhenRetriesExhausted(t *testing.T) {
+// auto-continues across successive restarts, make the missing work visible
+// to the user instead of leaving it running or silently marking it failed.
+func TestResumeOrphansMovesExhaustedToNeedsAttention(t *testing.T) {
 	h := newHarness(t)
 	attID := h.newAttempt()
 
@@ -236,8 +235,8 @@ func TestResumeOrphansFailsWhenRetriesExhausted(t *testing.T) {
 		t.Fatalf("expected resumed=0 failed=1, got %d/%d", resumed, failed)
 	}
 	att, _ := h.store.GetAttempt(context.Background(), attID)
-	if att.State != store.AttemptFailed {
-		t.Fatalf("exhausted attempt must be Failed, got %q", att.State)
+	if att.State != store.AttemptNeedsAttention {
+		t.Fatalf("exhausted attempt must need attention, got %q", att.State)
 	}
 	// And critically — no Hermes request fired.
 	time.Sleep(50 * time.Millisecond)
@@ -272,6 +271,25 @@ func TestResumeOrphansSkipsTerminalAttempts(t *testing.T) {
 	att, _ := h.store.GetAttempt(context.Background(), attID)
 	if att.State != store.AttemptCompleted {
 		t.Fatalf("terminal attempt state perturbed: %q", att.State)
+	}
+}
+
+func TestNeedsAttentionCanBeExplicitlyResumed(t *testing.T) {
+	h := newHarness(t)
+	attID := h.newAttempt()
+	if err := h.store.UpdateAttemptState(context.Background(), attID, store.AttemptNeedsAttention); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.runner.SendMessage(context.Background(), h.username, attID, "resume safely"); err != nil {
+		t.Fatal(err)
+	}
+	waitForSeen(t, h, 1, 3*time.Second)
+	att, err := h.store.GetAttempt(context.Background(), attID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if att.State != store.AttemptRunning && att.State != store.AttemptCompleted {
+		t.Fatalf("explicit resume left state %q", att.State)
 	}
 }
 

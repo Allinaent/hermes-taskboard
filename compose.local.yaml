@@ -1,0 +1,21 @@
+# Local Colima deployment. Keep host/LAN API traffic direct.
+# Apply environment changes with: docker compose -f compose.local.yaml up -d
+services:
+  taskboard:
+    image: hermes-taskboard:astra-default
+    pull_policy: never
+    container_name: hermes-taskboard
+    restart: unless-stopped
+    network_mode: bridge
+    ports:
+      - "127.0.0.1:1900:1900"
+    volumes:
+      - ./data:/data
+    environment:
+      TZ: Asia/Shanghai
+      HTTP_PROXY: http://host.docker.internal:2081
+      HTTPS_PROXY: http://host.docker.internal:2081
+      http_proxy: http://host.docker.internal:2081
+      https_proxy: http://host.docker.internal:2081
+      NO_PROXY: localhost,127.0.0.1,::1,host.docker.internal,host.lima.internal,.local,10.0.0.0/8,172.16.0.0/12,192.168.0.0/16
+      no_proxy: localhost,127.0.0.1,::1,host.docker.internal,host.lima.internal,.local,10.0.0.0/8,172.16.0.0/12,192.168.0.0/16

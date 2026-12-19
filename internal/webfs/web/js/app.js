@@ -28,6 +28,7 @@ import { renderMarkdown as markdown, renderMarkdown } from './markdown.js';
 import { TagInput } from './tag-input.js';
 import { DependencyPicker } from './dependency-picker.js';
 import { SchedulePicker } from './schedule-picker.js';
+import { ConversationModel, switchConversation, selectedConversation } from './attempt-routing.js';
 
 registerPWA();
 
@@ -289,7 +290,7 @@ const NewTaskModal = {
     return {
       form: {
         title: '', description: '', priority: 3, trigger_mode: 'auto',
-        preferred_server: '', tags: [], dependencies: [],
+        preferred_server: this.$root.state.servers.find(s => s.is_default)?.id ?? '', tags: [], dependencies: [],
       },
       // Auto-fullscreen on phones (< 768 px) to mirror TaskModal's
       // behaviour — the small-window mode wastes too much real
@@ -351,8 +352,8 @@ const NewTaskModal = {
           <div class="form-row">
             <label>{{ $t('field.server') }} <span class="optional">({{ $t('field.optional') }})</span></label>
             <select v-model="form.preferred_server">
-              <option value="">{{ $t('field.default') }}</option>
-              <option v-for="s in $root.state.servers" :key="s.id" :value="s.id">{{ s.name || s.id }}</option>
+              <option value="">{{ $t('field.auto_load_balance') }}</option>
+              <option v-for="s in $root.state.servers" :key="s.id" :value="s.id">{{ s.name || s.id }} · {{ s.model || s.profile || 'hermes-agent' }}</option>
             </select>
           </div>
           <div class="form-row">
@@ -396,9 +397,9 @@ const NewTaskModal = {
 // ---- File upload helpers shared by the chat input ----
 
 const CHAT_HASH_RE = /^([0-9a-f]{32}|[0-9a-f]{40}|[0-9a-f]{64}|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/i;
-const CHAT_UPLOAD_ACCEPT = 'image/*,video/*,audio/*,.pdf,.txt,.md,.doc,.docx,.xls,.xlsx,.ppt,.pptx,.zip,.rar,.gz,.tar,.tgz';
+const CHAT_UPLOAD_ACCEPT = '.jpg,.jpeg,.png,.gif,.webp,.bmp,video/*,audio/*,.pdf,.txt,.md,.doc,.docx,.xls,.xlsx,.ppt,.pptx,.zip,.rar,.gz,.tar,.tgz';
 const CHAT_UPLOAD_EXTS = new Set([
-  '.jpg', '.jpeg', '.png', '.gif', '.webp', '.svg', '.bmp',
+  '.jpg', '.jpeg', '.png', '.gif', '.webp', '.bmp',
   '.mp4', '.mov', '.avi', '.webm',
   '.mp3', '.wav', '.m4a', '.flac',
   '.pdf', '.txt', '.md', '.doc', '.docx', '.xls', '.xlsx', '.ppt', '.pptx',
@@ -425,8 +426,10 @@ function chatFileCategory(file) {
 
 function chatFileOk(file) {
   const mt = (file.type || '').toLowerCase();
-  if (mt.startsWith('image/') || mt.startsWith('video/') || mt.startsWith('audio/')) return true;
   const ext = '.' + (file.name || '').split('.').pop().toLowerCase();
+  if (mt.startsWith('image/')) return ['image/png', 'image/jpeg', 'image/gif', 'image/webp', 'image/bmp'].includes(mt);
+  if (['.png', '.jpg', '.jpeg', '.gif', '.webp', '.bmp'].includes(ext)) return true;
+  if (mt.startsWith('video/') || mt.startsWith('audio/')) return true;
   return CHAT_UPLOAD_EXTS.has(ext);
 }
 
@@ -458,17 +461,46 @@ function chatFileSnippet(file, url, counters) {
 // Expects the consuming component to define:
 //   data: activeAttemptId, ref: eventStream, ref: messageInput, ref: imgPicker
 const chatInputMixin = {
+  components: { ConversationModel },
   data() {
     return {
       input: '',
+      switchingModel: false,
       uploadingImages: false,
       chatDragOver: false,
     };
   },
   computed: {
     chatUploadAccept() { return CHAT_UPLOAD_ACCEPT; },
+    selectionKey() { return 'attempt:' + this.$root.state.auth.user?.username + ':' + this.taskId; },
+  },
+  watch: {
+    activeAttemptId(id) {
+      if (id && this.currentAttempt?.task_id === this.taskId) localStorage.setItem(this.selectionKey, id);
+    },
   },
   methods: {
+    restoreAttempt() {
+      const remembered = localStorage.getItem(this.selectionKey);
+      this.activeAttemptId = selectedConversation(this.attempts, this.activeAttemptId, remembered);
+    },
+    async selectModel(option) {
+      if (this.switchingModel || !this.currentAttempt) return;
+      const id = this.activeAttemptId;
+      this.switchingModel = true;
+      try {
+        const saved = await switchConversation(api, id, option.server, option.model);
+        const attempt = this.attempts.find(a => a.id === id);
+        if (!attempt) return;
+        attempt.server_id = saved.server_id;
+        attempt.model = saved.model;
+        if (id === this.activeAttemptId) this.$refs.messageInput?.focus({ preventScroll: true });
+      } catch (e) {
+        toast(t('toast.error', { err: e.message }), 'error');
+      } finally {
+        this.switchingModel = false;
+      }
+    },
     onInputKeydown(e) {
       if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) {
         e.preventDefault();
@@ -476,7 +508,7 @@ const chatInputMixin = {
       }
     },
     async sendMsg() {
-      if (!this.input.trim() || !this.activeAttemptId) return;
+      if (!this.input.trim() || !this.currentAttempt || this.switchingModel) return;
       const text = this.input;
       this.input = '';
       this.$nextTick(() => this.autoGrowInput());
@@ -688,7 +720,7 @@ const TaskModal = {
       const id = this.form.preferred_server;
       const s = this.$root.state.servers.find((x) => x.id === id);
       if (!s) return '';
-      return s.profile || 'hermes-agent';
+      return s.model || s.profile || 'hermes-agent';
     },
     isArchive() { return this.task && this.task.status === 'archive'; },
     moveTargets() {
@@ -832,9 +864,9 @@ const TaskModal = {
             <div class="form-row">
               <label>{{ $t('field.server') }} <span class="optional">({{ $t('field.optional') }})</span></label>
               <select v-model="form.preferred_server">
-                <option value="">{{ $t('field.default') }}</option>
+                <option value="">{{ $t('field.auto_load_balance') }}</option>
                 <option v-for="s in $root.state.servers" :key="s.id" :value="s.id">
-                  {{ s.name || s.id }}<span v-if="s.profile"> · {{ s.profile }}</span>
+                  {{ s.name || s.id }} · {{ s.model || s.profile || 'hermes-agent' }}
                 </option>
               </select>
             </div>
@@ -932,6 +964,7 @@ const TaskModal = {
                   <div class="meta">{{ serverDisplay(a.server_id) }}</div>
                   <div class="time">{{ formatTime(a.started_at) }}</div>
                   <div class="shortid">{{ a.id.slice(0,8) }}</div>
+                  <div v-if="a.state === 'needs_attention'" class="attempt-warning">{{ $t('attempt.needs_attention_hint') }}</div>
                   <button v-if="canDeleteAttempt(a) && confirmDeleteAttemptId !== a.id"
                           class="danger small attempt-del-btn"
                           :title="$t('action.delete_attempt')"
@@ -948,12 +981,14 @@ const TaskModal = {
               </div>
               <div class="attempt-content">
                 <event-stream ref="eventStream" :attempt-id="activeAttemptId" :attempt-state="currentAttempt && currentAttempt.state"
-                              @undo-user-message="onUndoUserMessage"></event-stream>
-                <div v-if="activeAttemptId" class="input-area"
+                              :switching-model="switchingModel" @undo-user-message="onUndoUserMessage"></event-stream>
+                <div v-if="currentAttempt" class="input-area"
                      :class="{'chat-drag-over': chatDragOver}"
                      @dragover.prevent="chatDragOver = true"
                      @dragleave.prevent="chatDragOver = false"
                      @drop.prevent="onChatDrop">
+                  <conversation-model :key="currentAttempt.id" :attempt="currentAttempt" :task="task" :servers="$root.state.servers"
+                                      :saving="switchingModel" @select="selectModel" />
                   <div class="input-bar">
                     <textarea ref="messageInput"
                               class="message-input"
@@ -963,11 +998,8 @@ const TaskModal = {
                               :placeholder="$t('placeholder.send_message')"
                               @keydown="onInputKeydown"
                               @input="autoGrowInput"></textarea>
-                    <!-- Image upload — only surfaced when OSS is wired up;
-                         without a public URL Hermes can't actually fetch
-                         what the user pastes (the LLM provider can't reach
-                         localhost). Reuses the same /api/uploads endpoint
-                         that DescriptionEditor uses. -->
+                    <!-- File upload. The backend stores files locally by
+                         default and switches to OSS only when configured. -->
                     <button v-if="$root.imageUploadEnabled"
                             type="button"
                             class="ghost img-upload-btn"
@@ -982,7 +1014,7 @@ const TaskModal = {
                            type="file" :accept="chatUploadAccept" multiple
                            ref="imgPicker" style="display:none"
                            @change="onChatImagePick">
-                    <button class="primary" @click="sendMsg">{{ $t('action.send') }}</button>
+                    <button class="primary" :disabled="switchingModel" @click="sendMsg">{{ $t('action.send') }}</button>
                     <button v-if="!confirmStop" class="danger" @click="confirmStop = true">
                       {{ $t('action.stop') }}
                     </button>
@@ -1047,7 +1079,7 @@ const TaskModal = {
       } catch { return ts; }
     },
     serverDisplay(id) {
-      if (!id) return t('field.default');
+      if (!id) return t('field.auto_load_balance');
       const sv = (this.$root.state.servers || []).find((s) => s.id === id);
       return sv ? (sv.name || sv.id) : id;
     },
@@ -1098,9 +1130,7 @@ const TaskModal = {
           if (seq !== this._loadSeq) return;
           this.attempts = (ar.attempts || []).sort((a, b) => String(a.started_at || '').localeCompare(String(b.started_at || '')));
           this.attemptsHasMore = !!ar.has_more;
-          if (!this.activeAttemptId || !this.attempts.some((a) => a.id === this.activeAttemptId)) {
-            this.activeAttemptId = this.attempts.length ? this.attempts[this.attempts.length - 1].id : null;
-          }
+          this.restoreAttempt();
           this.listOpen = this.attempts.length > 1;
           this.$nextTick(() => {
             this.onModalBodyScroll();
@@ -1372,7 +1402,7 @@ const SettingsModal = {
                 <table class="tbl">
                   <thead><tr>
                     <th>ID</th><th>{{ $t('th.name') }}</th><th>{{ $t('th.base_url') }}</th>
-                    <th>{{ $t('th.profile') }}</th><th>{{ $t('th.default') }}</th>
+                    <th>{{ $t('th.model') }}</th><th>{{ $t('th.load_balance_weight') }}</th><th>{{ $t('th.default') }}</th>
                     <th>{{ $t('th.shared') }}</th><th></th>
                   </tr></thead>
                   <tbody>
@@ -1380,7 +1410,8 @@ const SettingsModal = {
                       <td>{{ s.id }}</td>
                       <td>{{ s.name }}</td>
                       <td><code>{{ s.base_url }}</code></td>
-                      <td>{{ s.profile || 'hermes-agent' }}</td>
+                      <td>{{ s.model || s.profile || 'hermes-agent' }}</td>
+                      <td>{{ s.load_balance_weight || 1 }}</td>
                       <td>{{ s.is_default ? '✓' : '' }}</td>
                       <td>{{ s.shared ? '✓' : '' }}<span v-if="!s.mine" class="muted"> ({{ $t('field.shared_by_other') }})</span></td>
                       <td>
@@ -1405,11 +1436,19 @@ const SettingsModal = {
                     <input type="password" v-model="editServer.api_key" :placeholder="$t('field.api_key_placeholder')">
                   </div>
                   <div class="form-row">
-                    <label>{{ $t('settings.profile_label') }}</label>
-                    <input type="text" v-model="editServer.profile" placeholder="hermes-agent">
-                    <div class="desc-hint">{{ $t('settings.profile_hint') }}</div>
+                    <label>{{ $t('settings.model_label') }}</label>
+                    <input type="text" v-model="editServer.model" :placeholder="$t('settings.model_placeholder')">
+                    <div class="desc-hint">{{ $t('settings.model_hint') }}</div>
                   </div>
-                  <div class="form-row"><label>{{ $t('settings.max_concurrent_server') }}</label><input type="number" v-model.number="editServer.max_concurrent"></div>
+                  <div class="form-row">
+                    <label>{{ $t('settings.workdir_label') }}</label>
+                    <input type="text" v-model="editServer.workdir" :placeholder="$t('settings.workdir_placeholder')">
+                    <div class="desc-hint">{{ $t('settings.workdir_hint') }}</div>
+                  </div>
+                  <div class="form-inline">
+                    <div class="form-row" style="flex:1"><label>{{ $t('settings.max_concurrent_server') }}</label><input type="number" min="1" v-model.number="editServer.max_concurrent"></div>
+                    <div class="form-row" style="flex:1"><label>{{ $t('settings.load_balance_weight') }}</label><input type="number" min="1" v-model.number="editServer.load_balance_weight"><div class="desc-hint">{{ $t('settings.load_balance_weight_hint') }}</div></div>
+                  </div>
                   <div v-if="isAdmin" class="form-row"><label><input type="checkbox" v-model="editServer.is_default"> {{ $t('settings.default_server') }}</label></div>
                   <div class="form-row"><label><input type="checkbox" v-model="editServer.shared"> {{ $t('field.shared_label') }}</label>
                     <div class="desc-hint">{{ $t('field.shared_hint_server') }}</div>
@@ -1696,12 +1735,19 @@ API_SERVER_PORT=8642</pre>
     },
     editServerInit(s) {
       if (s) {
-        this.editServer = { ...s, api_key: '', __edit: true };
+        this.editServer = {
+          ...s,
+          api_key: '',
+          model: s.model || s.profile || 'hermes-agent',
+          workdir: s.workdir || '',
+          load_balance_weight: s.load_balance_weight || 1,
+          __edit: true,
+        };
       } else {
         this.editServer = {
           id: '', name: '', base_url: 'http://127.0.0.1:8642',
           api_key: '', is_default: false, max_concurrent: 10,
-          profile: '',
+          model: 'hermes-agent', workdir: '', load_balance_weight: 1,
           shared: false,
         };
       }
@@ -1713,7 +1759,9 @@ API_SERVER_PORT=8642</pre>
           id: s.id, name: s.name, base_url: s.base_url,
           api_key: s.api_key || '', is_default: !!s.is_default,
           max_concurrent: s.max_concurrent || 10,
-          profile: (s.profile || '').trim(),
+          model: (s.model || '').trim(),
+          workdir: (s.workdir || '').trim(),
+          load_balance_weight: Math.max(1, Number(s.load_balance_weight) || 1),
           shared: !!s.shared,
         };
         if (s.__edit) await api('/api/servers/' + s.id, { method: 'PATCH', body: payload });
@@ -2042,7 +2090,7 @@ const ChatWorkspace = {
                 <div class="form-row" style="flex:1"><label>{{ $t('field.priority') }}</label><select v-model.number="form.priority"><option v-for="p in [1,2,3,4,5]" :key="p" :value="p">P{{ p }}</option></select></div>
                 <div class="form-row" style="flex:1"><label>{{ $t('field.trigger') }}</label><select v-model="form.trigger_mode"><option value="auto">{{ $t('field.trigger.auto') }}</option><option value="manual">{{ $t('field.trigger.manual') }}</option></select></div>
               </div>
-              <div class="form-row"><label>{{ $t('field.server') }}</label><select v-model="form.preferred_server"><option value="">{{ $t('field.default') }}</option><option v-for="s in $root.state.servers" :key="s.id" :value="s.id">{{ s.name || s.id }}</option></select></div>
+              <div class="form-row"><label>{{ $t('field.server') }}</label><select v-model="form.preferred_server"><option value="">{{ $t('field.auto_load_balance') }}</option><option v-for="s in $root.state.servers" :key="s.id" :value="s.id">{{ s.name || s.id }} · {{ s.model || s.profile || 'hermes-agent' }}</option></select></div>
               <div class="form-row"><label>{{ $t('field.tags') }}</label><tag-input v-model="form.tags" :placeholder="$t('placeholder.tags')"></tag-input></div>
               <div class="form-row"><label>{{ $t('field.dependencies') }}</label><dependency-picker v-model="form.dependencies" :candidates="depCandidates"></dependency-picker></div>
               <div class="edit-actions">
@@ -2097,15 +2145,17 @@ const ChatWorkspace = {
         <!-- Event stream fills the middle -->
         <div class="chat-stream-area">
           <event-stream ref="eventStream" :attempt-id="activeAttemptId" :attempt-state="currentAttempt && currentAttempt.state"
-                        @undo-user-message="onUndoUserMessage" />
+                        :switching-model="switchingModel" @undo-user-message="onUndoUserMessage" />
         </div>
 
         <!-- Pinned input bar at bottom -->
-        <div v-if="activeAttemptId" class="chat-input-area"
+        <div v-if="currentAttempt" class="chat-input-area"
              :class="{'chat-drag-over': chatDragOver}"
              @dragover.prevent="chatDragOver = true"
              @dragleave.prevent="chatDragOver = false"
              @drop.prevent="onChatDrop">
+          <conversation-model :key="currentAttempt.id" :attempt="currentAttempt" :task="task" :servers="$root.state.servers"
+                              :saving="switchingModel" @select="selectModel" />
           <div class="input-bar">
             <textarea ref="messageInput" class="message-input" v-model="input"
                       rows="1" :placeholder="$t('placeholder.send_message')"
@@ -2118,7 +2168,7 @@ const ChatWorkspace = {
             </button>
             <input v-if="$root.imageUploadEnabled" type="file" :accept="chatUploadAccept" multiple
                    ref="imgPicker" style="display:none" @change="onChatImagePick">
-            <button class="primary" @click="sendMsg">{{ $t('action.send') }}</button>
+            <button class="primary" :disabled="switchingModel" @click="sendMsg">{{ $t('action.send') }}</button>
             <button v-if="!confirmStop" class="danger" @click="confirmStop = true">{{ $t('action.stop') }}</button>
             <button v-else class="danger" @click="cancelAttempt">{{ $t('action.confirm_stop') }}</button>
           </div>
@@ -2155,7 +2205,7 @@ const ChatWorkspace = {
       catch { return ts; }
     },
     serverDisplay(id) {
-      if (!id) return t('field.default');
+      if (!id) return t('field.auto_load_balance');
       const sv = (this.$root.state.servers || []).find((s) => s.id === id);
       return sv ? (sv.name || sv.id) : id;
     },
@@ -2190,9 +2240,7 @@ const ChatWorkspace = {
           if (seq !== this._loadSeq) return;
           this.attempts = (ar.attempts || []).sort((a, b) => String(a.started_at || '').localeCompare(String(b.started_at || '')));
           this.attemptsHasMore = !!ar.has_more;
-          if (!this.activeAttemptId || !this.attempts.some((a) => a.id === this.activeAttemptId)) {
-            this.activeAttemptId = this.attempts.length ? this.attempts[this.attempts.length - 1].id : null;
-          }
+          this.restoreAttempt();
           this.listOpen = this.attempts.length > 1;
         })
         .catch((e) => { if (seq === this._loadSeq) toast(t('toast.error', { err: e.message }), 'error'); })
@@ -2429,11 +2477,7 @@ const App = {
     isLogin() { return state.route === '/login'; },
     imageUploadEnabled() {
       const s = state.settings || {};
-      if (typeof s.upload_enabled === 'boolean') {
-        return s.upload_enabled;
-      }
-      const oss = s.oss || {};
-      return !!(oss.enabled && s.oss_has_secret);
+      return s.upload_enabled !== false;
     },
     grouped() {
       const out = {};
@@ -2513,11 +2557,6 @@ const App = {
       <chat-view v-else></chat-view>
 
       <help-modal v-if="state.showHelp" @close="state.showHelp = false"></help-modal>
-
-      <!-- Mobile floating action button -->
-      <button v-if="isMobile" class="new-task-fab primary"
-              :title="$t('action.new_task')"
-              @click="state.showNewTask = true">＋</button>
 
       <task-modal v-if="state.openTaskId"
                   :task-id="state.openTaskId"

@@ -29,15 +29,16 @@ const (
 	AttemptCompleted  AttemptState = "completed"
 	AttemptFailed     AttemptState = "failed"
 	AttemptCancelled  AttemptState = "cancelled"
+	AttemptNeedsAttention AttemptState = "needs_attention"
 )
 
 // TaskDep is a single dependency edge: the current task won't be dispatched
 // until the target task reaches at least the given state.
 //
-//   required_state="verify" — satisfied once target enters verify (i.e. its
-//                             attempts finished; user hasn't accepted yet).
-//                             Dependents can start already.
-//   required_state="done"   — target must be Done (human-accepted) or Archive.
+//	required_state="verify" — satisfied once target enters verify (i.e. its
+//	                          attempts finished; user hasn't accepted yet).
+//	                          Dependents can start already.
+//	required_state="done"   — target must be Done (human-accepted) or Archive.
 type TaskDep struct {
 	TaskID        string `json:"task_id"`
 	RequiredState string `json:"required_state"` // "verify" | "done" (default "done")
@@ -58,11 +59,11 @@ type Task struct {
 	CreatedAt          time.Time   `json:"created_at"`
 	UpdatedAt          time.Time   `json:"updated_at"`
 	DescriptionExcerpt string      `json:"description_excerpt,omitempty"`
-	Tags                []string  `json:"tags"`
-	Dependencies        []TaskDep `json:"dependencies"`
-	AttemptCount        int       `json:"attempt_count"`
-	ActiveAttempts      int       `json:"active_attempts"`       // queued + running + needs_input
-	NeedsInputAttempts  int       `json:"needs_input_attempts"`  // subset of ActiveAttempts
+	Tags               []string    `json:"tags"`
+	Dependencies       []TaskDep   `json:"dependencies"`
+	AttemptCount       int         `json:"attempt_count"`
+	ActiveAttempts     int         `json:"active_attempts"`      // queued + running + needs_input
+	NeedsInputAttempts int         `json:"needs_input_attempts"` // subset of ActiveAttempts
 }
 
 // ScheduleKind is retained for DB column symmetry but only one value is
@@ -98,12 +99,21 @@ type Attempt struct {
 
 // AttemptMeta is the JSON stored at data/{username}/attempt/{id}/meta.json.
 type AttemptMeta struct {
-	ID       string          `json:"id"`
-	TaskID   string          `json:"task_id"`
-	ServerID string          `json:"server_id"`
-	Model    string          `json:"model"`
-	Session  AttemptSession  `json:"session"`
-	Summary  string          `json:"summary,omitempty"`
+	ID              string           `json:"id"`
+	TaskID          string           `json:"task_id"`
+	ServerID        string           `json:"server_id"`
+	Model           string           `json:"model"`
+	Session         AttemptSession   `json:"session"`
+	Summary         string           `json:"summary,omitempty"`
+	MigratedHistory []map[string]any `json:"migrated_history,omitempty"`
+	LastFailure     *AttemptFailure  `json:"last_failure,omitempty"`
+}
+
+type AttemptFailure struct {
+	Kind       string `json:"kind,omitempty"`
+	Message    string `json:"message,omitempty"`
+	Retryable  bool   `json:"retryable"`
+	ToolActive bool   `json:"tool_active"`
 }
 
 // DisconnectReason classifies why a Hermes SSE stream stopped. Stored
@@ -111,9 +121,9 @@ type AttemptMeta struct {
 type DisconnectReason string
 
 const (
-	DisconnectCompleted DisconnectReason = "completed"  // clean end after response.completed
-	DisconnectCancelled DisconnectReason = "cancelled"  // user hit Stop (ctx cancelled)
-	DisconnectAbnormal  DisconnectReason = "abnormal"   // network drop, 5xx, taskboard crash, …
+	DisconnectCompleted DisconnectReason = "completed" // clean end after response.completed
+	DisconnectCancelled DisconnectReason = "cancelled" // user hit Stop (ctx cancelled)
+	DisconnectAbnormal  DisconnectReason = "abnormal"  // network drop, 5xx, taskboard crash, …
 )
 
 type AttemptSession struct {

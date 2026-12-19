@@ -69,6 +69,9 @@ func (rz *Resumer) tick(ctx context.Context) {
 			continue
 		}
 		if meta.Session.ContinueResumeCount >= AutoResumeMaxRetries {
+			if err := rz.markNeedsAttention(ctx, oa.Username, a.ID); err != nil {
+				rz.log().Warn("mark needs attention failed", "attempt", a.ID, "err", err)
+			}
 			continue
 		}
 		if now-meta.Session.LastContinueAt < int64(AutoResumeCooldown.Seconds()) {
@@ -111,6 +114,19 @@ func (rz *Resumer) autoSend(ctx context.Context, username, attemptID, text strin
 		return nil
 	}
 	rz.Runner.startLoop(username, attemptID, text)
+	return nil
+}
+
+func (rz *Resumer) markNeedsAttention(ctx context.Context, username, attemptID string) error {
+	st, err := rz.Runner.Stores.Get(username)
+	if err != nil {
+		return err
+	}
+	if err := st.UpdateAttemptState(ctx, attemptID, store.AttemptNeedsAttention); err != nil {
+		return err
+	}
+	rz.Runner.logSystemEvent(username, attemptID, "needs_attention", map[string]any{"reason": "auto_resume_exhausted"})
+	rz.Runner.broadcastStateChange(attemptID, store.AttemptNeedsAttention)
 	return nil
 }
 

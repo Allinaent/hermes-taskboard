@@ -243,7 +243,9 @@
 
   /* ---- Chat mode mobile ---- */
   .chat-sidebar { width: 85vw; max-width: 320px; }
-  .chat-layout { height: calc(100vh - 46px); }
+  .chat-layout { height: calc(100vh - 54px); height: calc(100dvh - 54px); }
+  .conversation-model label { width: 100%; }
+  .conversation-model select { flex: 1; min-height: 36px; }
   .chat-task-summary { padding: 8px 12px; }
   .chat-detail-section { padding: 8px 12px; }
   .chat-input-area { padding: 8px 12px; }

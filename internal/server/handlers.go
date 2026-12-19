@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/url"
 	"path/filepath"
@@ -414,11 +415,42 @@ func (s *Server) routeAttempts(w http.ResponseWriter, r *http.Request) {
 		s.hAttemptEvents(w, r, id)
 	case parts[1] == "reconnect":
 		s.hAttemptReconnect(w, r, id)
+	case parts[1] == "target":
+		s.hAttemptTarget(w, r, id)
 	case parts[1] == "undo":
 		s.hAttemptUndo(w, r, id)
 	default:
 		http.NotFound(w, r)
 	}
+}
+
+func (s *Server) hAttemptTarget(w http.ResponseWriter, r *http.Request, id string) {
+	if r.Method != "PATCH" {
+		http.Error(w, "method not allowed", 405)
+		return
+	}
+	st, username, ok := s.storeFor(w, r)
+	if !ok {
+		return
+	}
+	var req struct {
+		ServerID string `json:"server_id"`
+		Model    string `json:"model"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || strings.TrimSpace(req.ServerID) == "" {
+		writeErr(w, 400, errors.New("server_id required"))
+		return
+	}
+	if err := s.Runner.SwitchAttemptTarget(r.Context(), username, id, req.ServerID, req.Model); err != nil {
+		writeErr(w, 400, err)
+		return
+	}
+	a, err := st.GetAttempt(r.Context(), id)
+	if err != nil {
+		writeErr(w, 500, err)
+		return
+	}
+	writeJSON(w, 200, map[string]any{"ok": true, "attempt": a})
 }
 
 // hAttemptUndo truncates the event log at a given sequence number and
@@ -775,16 +807,19 @@ func writeSSE(w http.ResponseWriter, seq uint64, event string, data map[string]a
 // ---------------- servers (hermes) ----------------
 
 type serverDTO struct {
-	ID            string `json:"id"`
-	Name          string `json:"name"`
-	BaseURL       string `json:"base_url"`
-	HasAPIKey     bool   `json:"has_api_key"`
-	IsDefault     bool   `json:"is_default"`
-	MaxConcurrent int    `json:"max_concurrent"`
-	Profile       string `json:"profile"`
-	Shared        bool   `json:"shared"`
-	OwnerUsername string `json:"owner_username"`
-	Mine          bool   `json:"mine"`
+	ID                string `json:"id"`
+	Name              string `json:"name"`
+	BaseURL           string `json:"base_url"`
+	HasAPIKey         bool   `json:"has_api_key"`
+	IsDefault         bool   `json:"is_default"`
+	MaxConcurrent     int    `json:"max_concurrent"`
+	Model             string `json:"model"`
+	WorkDir           string `json:"workdir"`
+	Profile           string `json:"profile"`
+	LoadBalanceWeight int    `json:"load_balance_weight"`
+	Shared            bool   `json:"shared"`
+	OwnerUsername     string `json:"owner_username"`
+	Mine              bool   `json:"mine"`
 }
 
 func (s *Server) hListServers(w http.ResponseWriter, r *http.Request) {
@@ -798,27 +833,33 @@ func (s *Server) hListServers(w http.ResponseWriter, r *http.Request) {
 	for _, v := range views {
 		out = append(out, serverDTO{
 			ID: v.ID, Name: v.Name, BaseURL: v.BaseURL,
-			HasAPIKey:     v.HasAPIKey,
-			IsDefault:     v.IsDefault,
-			MaxConcurrent: v.MaxConcurrent,
-			Profile:       v.Profile,
-			Shared:        v.Shared,
-			OwnerUsername: v.OwnerUsername,
-			Mine:          v.Mine,
+			HasAPIKey:         v.HasAPIKey,
+			IsDefault:         v.IsDefault,
+			MaxConcurrent:     v.MaxConcurrent,
+			Model:             firstNonEmptyString(v.Model, v.Profile, config.HermesDefaultAgent),
+			WorkDir:           v.WorkDir,
+			Profile:           firstNonEmptyString(v.Model, v.Profile, config.HermesDefaultAgent),
+			LoadBalanceWeight: v.LoadBalanceWeight,
+			Shared:            v.Shared,
+			OwnerUsername:     v.OwnerUsername,
+			Mine:              v.Mine,
 		})
 	}
 	writeJSON(w, 200, map[string]any{"servers": out})
 }
 
 type serverUpsertReq struct {
-	ID            string `json:"id"`
-	Name          string `json:"name"`
-	BaseURL       string `json:"base_url"`
-	APIKey        string `json:"api_key,omitempty"`
-	IsDefault     bool   `json:"is_default"`
-	MaxConcurrent int    `json:"max_concurrent,omitempty"`
-	Profile       string `json:"profile,omitempty"`
-	Shared        bool   `json:"shared"`
+	ID                string `json:"id"`
+	Name              string `json:"name"`
+	BaseURL           string `json:"base_url"`
+	APIKey            string `json:"api_key,omitempty"`
+	IsDefault         bool   `json:"is_default"`
+	MaxConcurrent     int    `json:"max_concurrent,omitempty"`
+	Model             string `json:"model,omitempty"`
+	WorkDir           string `json:"workdir,omitempty"`
+	Profile           string `json:"profile,omitempty"`
+	LoadBalanceWeight *int   `json:"load_balance_weight"`
+	Shared            bool   `json:"shared"`
 }
 
 func (s *Server) hCreateServer(w http.ResponseWriter, r *http.Request) {
@@ -836,6 +877,14 @@ func (s *Server) hCreateServer(w http.ResponseWriter, r *http.Request) {
 	if req.ID == "" || req.BaseURL == "" {
 		writeErr(w, 400, errors.New("id and base_url required"))
 		return
+	}
+	if req.LoadBalanceWeight != nil && *req.LoadBalanceWeight <= 0 {
+		writeErr(w, 400, errors.New("load_balance_weight must be greater than zero"))
+		return
+	}
+	weight := 1
+	if req.LoadBalanceWeight != nil {
+		weight = *req.LoadBalanceWeight
 	}
 	// Only SHARED server ids have to be globally unique (hermes.Pool
 	// keys clients by id, so two users exposing the same shared id
@@ -875,9 +924,12 @@ func (s *Server) hCreateServer(w http.ResponseWriter, r *http.Request) {
 		uc.HermesServers = append(uc.HermesServers, userdir.HermesServer{
 			ID: req.ID, Name: req.Name, BaseURL: req.BaseURL,
 			APIKey: req.APIKey, IsDefault: req.IsDefault,
-			MaxConcurrent: req.MaxConcurrent,
-			Profile:       req.Profile,
-			Shared:        req.Shared,
+			MaxConcurrent:     req.MaxConcurrent,
+			Model:             strings.TrimSpace(firstNonEmptyString(req.Model, req.Profile)),
+			WorkDir:           strings.TrimSpace(req.WorkDir),
+			Profile:           strings.TrimSpace(firstNonEmptyString(req.Model, req.Profile)),
+			LoadBalanceWeight: weight,
+			Shared:            req.Shared,
 		})
 		return nil
 	})
@@ -897,6 +949,13 @@ func (s *Server) routeServers(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	id := parts[0]
+	if len(parts) > 1 && (parts[1] == "models" || parts[1] == "test") {
+		me := auth.UserFromContext(r.Context())
+		if _, _, usable, found := s.Users.FindServer(me.Username, id); !usable || !found {
+			writeErr(w, 404, errors.New("backend not available"))
+			return
+		}
+	}
 	switch {
 	case len(parts) == 1:
 		switch r.Method {
@@ -942,6 +1001,10 @@ func (s *Server) hUpdateServer(w http.ResponseWriter, r *http.Request, id string
 			return
 		}
 	}
+	if req.LoadBalanceWeight != nil && *req.LoadBalanceWeight <= 0 {
+		writeErr(w, 400, errors.New("load_balance_weight must be greater than zero"))
+		return
+	}
 	err := s.Users.Mutate(me.Username, func(uc *userdir.UserConfig) error {
 		for i := range uc.HermesServers {
 			if uc.HermesServers[i].ID != id {
@@ -965,9 +1028,13 @@ func (s *Server) hUpdateServer(w http.ResponseWriter, r *http.Request, id string
 			if req.MaxConcurrent != 0 {
 				sv.MaxConcurrent = req.MaxConcurrent
 			}
-			// Profile is a simple string; empty means "leave unchanged".
-			if req.Profile != "" {
-				sv.Profile = req.Profile
+			if model := strings.TrimSpace(firstNonEmptyString(req.Model, req.Profile)); model != "" {
+				sv.Model = model
+				sv.Profile = model
+			}
+			sv.WorkDir = strings.TrimSpace(req.WorkDir)
+			if req.LoadBalanceWeight != nil {
+				sv.LoadBalanceWeight = *req.LoadBalanceWeight
 			}
 			sv.Shared = req.Shared
 			if req.IsDefault {
@@ -1168,9 +1235,14 @@ func (s *Server) hGetSettings(w http.ResponseWriter, r *http.Request) {
 	c := s.Cfg.Snapshot()
 	hasSecret := c.OSS.AccessKeySecret != "" || c.OSS.AccessKeySecretEnc != ""
 	ossOK := c.OSS.Enabled && c.OSS.AccessKeyID != "" && hasSecret
+	uploadStorage := "local"
+	if ossOK {
+		uploadStorage = "oss"
+	}
 	if !u.IsAdmin {
 		writeJSON(w, 200, map[string]any{
-			"upload_enabled": ossOK,
+			"upload_enabled": true,
+			"upload_storage": uploadStorage,
 			"oss": map[string]any{
 				"enabled": ossOK,
 			},
@@ -1182,7 +1254,8 @@ func (s *Server) hGetSettings(w http.ResponseWriter, r *http.Request) {
 	ossOut.AccessKeySecret = ""
 	ossOut.AccessKeySecretEnc = ""
 	writeJSON(w, 200, map[string]any{
-		"upload_enabled": ossOK,
+		"upload_enabled": true,
+		"upload_storage": uploadStorage,
 		"scheduler":      c.Scheduler,
 		"archive":        c.Archive,
 		"server":         c.Server,
@@ -1483,16 +1556,14 @@ func (s *Server) hUploadFile(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "method not allowed", 405)
 		return
 	}
-	cur := s.Cfg.Snapshot()
-	ossOK := cur.OSS.Enabled && cur.OSS.AccessKeyID != "" && (cur.OSS.AccessKeySecret != "" || cur.OSS.AccessKeySecretEnc != "")
-	if !ossOK {
-		writeJSON(w, 503, map[string]any{
-			"code":    "upload_disabled",
-			"message": "uploads require a reachable file host (Aliyun OSS) in Settings → Integrations",
-		})
+	_, username, ok := s.fsFor(w, r)
+	if !ok {
 		return
 	}
-	const maxUpload = 4 << 30
+	// Keep authenticated uploads bounded in memory. uploads.Service currently
+	// hashes and stores a byte slice, so accepting multi-gigabyte bodies here
+	// would let one request exhaust the process before storage is attempted.
+	const maxUpload = 64 << 20
 	r.Body = http.MaxBytesReader(w, r.Body, maxUpload)
 	if err := r.ParseMultipartForm(maxUpload); err != nil {
 		writeErr(w, 400, err)
@@ -1509,18 +1580,12 @@ func (s *Server) hUploadFile(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, errors.New("file type not allowed"))
 		return
 	}
-	buf := make([]byte, 0, hdr.Size)
-	tmp := make([]byte, 32*1024)
-	for {
-		n, err := file.Read(tmp)
-		if n > 0 {
-			buf = append(buf, tmp[:n]...)
-		}
-		if err != nil {
-			break
-		}
+	buf, err := io.ReadAll(file)
+	if err != nil {
+		writeErr(w, 400, err)
+		return
 	}
-	svc := s.uploadsService()
+	svc := s.uploadsService(username)
 	ctx, cancel := contextWithTimeout(r.Context(), 30*time.Second)
 	defer cancel()
 	url, err := svc.Put(ctx, buf, ct, hdr.Filename)
@@ -1536,8 +1601,19 @@ func (s *Server) hUploadFile(w http.ResponseWriter, r *http.Request) {
 }
 
 func uploadTypeAllowed(contentType, filename string) bool {
-	ct := strings.ToLower(contentType)
-	if strings.HasPrefix(ct, "image/") || strings.HasPrefix(ct, "audio/") || strings.HasPrefix(ct, "video/") {
+	bare := strings.ToLower(contentType)
+	if i := strings.IndexByte(bare, ';'); i >= 0 {
+		bare = strings.TrimSpace(bare[:i])
+	}
+	if strings.HasPrefix(bare, "image/") {
+		switch bare {
+		case "image/png", "image/jpeg", "image/gif", "image/webp", "image/bmp":
+			return true
+		default:
+			return false
+		}
+	}
+	if strings.HasPrefix(bare, "audio/") || strings.HasPrefix(bare, "video/") {
 		return true
 	}
 	docMIMEs := map[string]bool{
@@ -1547,8 +1623,8 @@ func uploadTypeAllowed(contentType, filename string) bool {
 		"application/msword": true,
 		"application/vnd.openxmlformats-officedocument.wordprocessingml.document": true,
 		"application/vnd.ms-excel": true,
-		"application/vnd.openxmlformats-officedocument.spreadsheetml.sheet":       true,
-		"application/vnd.ms-powerpoint":                                            true,
+		"application/vnd.openxmlformats-officedocument.spreadsheetml.sheet":         true,
+		"application/vnd.ms-powerpoint":                                             true,
 		"application/vnd.openxmlformats-officedocument.presentationml.presentation": true,
 		"application/zip":              true,
 		"application/x-zip-compressed": true,
@@ -1558,16 +1634,12 @@ func uploadTypeAllowed(contentType, filename string) bool {
 		"application/x-gzip":           true,
 		"application/x-tar":            true,
 	}
-	bare := ct
-	if i := strings.IndexByte(bare, ';'); i >= 0 {
-		bare = strings.TrimSpace(bare[:i])
-	}
 	if docMIMEs[bare] {
 		return true
 	}
 	ext := strings.ToLower(filepath.Ext(filename))
 	switch ext {
-	case ".png", ".jpg", ".jpeg", ".gif", ".webp", ".svg",
+	case ".png", ".jpg", ".jpeg", ".gif", ".webp",
 		".mp3", ".wav", ".m4a", ".flac", ".mp4", ".mov", ".avi", ".webm",
 		".pdf", ".txt", ".md", ".doc", ".docx", ".xls", ".xlsx", ".ppt", ".pptx",
 		".zip", ".rar", ".gz", ".tar", ".tgz":
@@ -1581,8 +1653,12 @@ func (s *Server) hUploadServe(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "method not allowed", 405)
 		return
 	}
+	_, username, ok := s.fsFor(w, r)
+	if !ok {
+		return
+	}
 	name := strings.TrimPrefix(r.URL.Path, "/uploads/")
-	s.uploadsService().ServeLocal(w, r, name)
+	s.uploadsService(username).ServeLocal(w, r, name)
 }
 
 // ---------------- static ----------------
@@ -1659,6 +1735,15 @@ func copyTo(w http.ResponseWriter, r interface{ Read([]byte) (int, error) }) {
 			return
 		}
 	}
+}
+
+func firstNonEmptyString(values ...string) string {
+	for _, value := range values {
+		if strings.TrimSpace(value) != "" {
+			return value
+		}
+	}
+	return ""
 }
 
 func setContentType(w http.ResponseWriter, path string) {

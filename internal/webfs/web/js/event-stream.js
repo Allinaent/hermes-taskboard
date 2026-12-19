@@ -11,14 +11,15 @@
 import { api } from './api.js';
 import { subscribe as sseSubscribe } from './sse.js';
 import { renderMarkdown } from './markdown.js';
-import { t } from './i18n.js';
+import { extractToolOutput, readableToolOutput, toolArgRows, toolSummary } from './tool-display.js';
+import { currentLang, t } from './i18n.js';
 
 export const EventStream = {
   // attemptState is passed through from the parent so the inline
   // continue-pill knows when to surface itself. Decoupled from any
   // local state lookup so the pill flips on/off as the SSE stream
   // updates the parent's attempts array.
-  props: ['attemptId', 'attemptState'],
+  props: ['attemptId', 'attemptState', 'switchingModel'],
   emits: ['send-continue', 'undo-user-message'],
   data() {
     return {
@@ -55,20 +56,22 @@ export const EventStream = {
     // We hide the pill while the attempt is `running`/`queued`
     // because the typing indicator is already covering those.
     canSendContinue() {
+      if (this.switchingModel) return false;
       const s = this.attemptState;
-      return s === 'needs_input' || s === 'completed' || s === 'failed' || s === 'cancelled';
+      return s === 'needs_input' || s === 'completed' || s === 'failed' || s === 'cancelled' || s === 'needs_attention';
     },
     // Label shifts subtly with state so the user knows whether
     // "continue" means "pick up where you stopped" or "retry the
     // run that just blew up". Same action either way.
     continuePillLabel() {
       const s = this.attemptState;
-      if (s === 'failed') return this.$t('event.click_to_retry');
+      if (s === 'failed' || s === 'needs_attention') return this.$t('event.click_to_retry');
       return this.$t('event.click_to_continue');
     },
   },
   watch: {
     attemptId: { immediate: true, handler: 'reload' },
+    '$root.langLabel'() { this.refreshToolDisplay(); },
     // The typing indicator appearing/vanishing at the tail of the log
     // changes scrollHeight; if the user was pinned to the bottom we
     // want to follow that change so the indicator stays visible.
@@ -121,20 +124,38 @@ export const EventStream = {
           <div v-else-if="m.kind==='tool'" class="es-tool">
             <div class="es-tool-head" @click="toggleTool(m.key)">
               <span class="es-tool-icon">🔧</span>
-              <span class="es-tool-name">{{ m.name }}</span>
-              <span class="es-tool-status" :class="m.status">{{ m.status }}</span>
+              <span class="es-tool-main">
+                <span class="es-tool-name">{{ m.name }}</span>
+                <span class="es-tool-summary">{{ m.summary }}</span>
+              </span>
+              <span class="es-tool-status" :class="m.status">{{ toolStatusLabel(m.status) }}</span>
               <span v-if="m.ts" class="es-time" :title="formatTsFull(m.ts)">{{ formatTs(m.ts) }}</span>
               <span class="es-chevron">{{ toolOpen[m.key] ? '▼' : '▶' }}</span>
             </div>
             <div v-if="toolOpen[m.key]" class="es-tool-body">
-              <div v-if="m.args" class="es-tool-args">
+              <div v-if="m.argRows && m.argRows.length" class="es-tool-args">
                 <div class="es-section-title">{{ $t('event.args') }}</div>
-                <pre>{{ formatJSON(m.args) }}</pre>
+                <dl class="es-kv-list">
+                  <template v-for="(row, ri) in m.argRows" :key="ri">
+                    <dt>{{ row.label }}</dt><dd>{{ row.value }}</dd>
+                  </template>
+                </dl>
               </div>
-              <div v-if="m.output" class="es-tool-output">
+              <div v-if="m.displayOutput" class="es-tool-output">
                 <div class="es-section-title">{{ $t('event.output') }}</div>
-                <pre>{{ m.output }}</pre>
+                <div class="es-tool-readable" v-html="render(m.displayOutput)"></div>
               </div>
+              <details v-if="m.args || m.output" class="es-tool-raw">
+                <summary>{{ $t('event.raw') }}</summary>
+                <div v-if="m.args" class="es-tool-args">
+                  <div class="es-section-title">{{ $t('event.args') }}</div>
+                  <pre>{{ formatJSON(m.args) }}</pre>
+                </div>
+                <div v-if="m.output" class="es-tool-output">
+                  <div class="es-section-title">{{ $t('event.output') }}</div>
+                  <pre>{{ m.output }}</pre>
+                </div>
+              </details>
             </div>
             <button class="es-copy-btn" :class="{copied: copiedKey === m.key}"
                     :title="$t('action.copy_md')" @click.stop="copy(toolToMarkdown(m), m.key)">
@@ -253,6 +274,21 @@ export const EventStream = {
       try {
         return new Intl.DateTimeFormat(undefined, { dateStyle: 'short', timeStyle: 'medium' }).format(d);
       } catch { return d.toISOString(); }
+    },
+    toolStatusLabel(status) {
+      if (status === 'completed') return this.$t('event.tool_completed');
+      if (status === 'in_progress') return this.$t('event.tool_running');
+      if (status === 'failed') return this.$t('event.tool_failed');
+      return status || '';
+    },
+    refreshToolDisplay() {
+      const locale = currentLang.value;
+      for (const m of this.messages) {
+        if (m.kind !== 'tool') continue;
+        m.summary = toolSummary(m.name, m.args, locale);
+        m.argRows = toolArgRows(m.args, locale);
+        m.displayOutput = readableToolOutput(m.output, 12000, locale);
+      }
     },
     formatJSON(raw) {
       if (!raw) return '';
@@ -436,8 +472,11 @@ export const EventStream = {
             out.push({ kind: 'user', text: e.input || '', ts: e.ts, key: 'u' + e.seq, seq: e.seq });
           } else if (e.event === 'system_prompt_sent') {
             out.push({ kind: 'system', label: '— sent system prompt (' + (e.length || 0) + ' chars) —', ts: e.ts, key: 'sp' + e.seq });
+          } else if (e.event === 'backend_switched') {
+            out.push({ kind: 'system', label: e.from_server_id + ' · ' + e.from_model + ' → ' + e.to_server_id + ' · ' + e.to_model, ts: e.ts, key: 'target' + e.seq });
           } else if (e.event === 'run_start') {
-            out.push({ kind: 'system', label: '— run started —', ts: e.ts, key: 'rs' + e.seq });
+            const target = e.model ? ' · ' + e.server_id + ' / ' + e.model : '';
+            out.push({ kind: 'system', label: '— run started' + target + ' —', ts: e.ts, key: 'rs' + e.seq });
           } else if (e.event === 'run_end') {
             out.push({ kind: 'system', label: '— run ended —', ts: e.ts, key: 're' + e.seq });
           } else if (e.event === 'error') {
@@ -461,6 +500,10 @@ export const EventStream = {
               ts: e.ts,
               key: 'ar' + e.seq,
             });
+          } else if (e.event === 'empty_response') {
+            out.push({ kind: 'abnormal', label: '⚠ 模型返回空结果，未计为完成', detail: 'Taskboard will keep this attempt recoverable.', ts: e.ts, key: 'empty' + e.seq });
+          } else if (e.event === 'needs_attention') {
+            out.push({ kind: 'abnormal', label: '⚠ 自动恢复次数已用尽，需要人工处理', detail: e.reason || '', ts: e.ts, key: 'na' + e.seq });
           }
           continue;
         }
@@ -485,8 +528,11 @@ export const EventStream = {
           const m = {
             kind: 'tool',
             name: d.item.name || 'tool',
+            summary: toolSummary(d.item.name || 'tool', d.item.arguments || '', currentLang.value),
             args: d.item.arguments || '',
+            argRows: toolArgRows(d.item.arguments || '', currentLang.value),
             output: '',
+            displayOutput: '',
             status: d.item.status || 'in_progress',
             ts: e.ts,
             key: 't' + id,
@@ -501,6 +547,8 @@ export const EventStream = {
           const m = toolsById.get(id);
           if (m) {
             m.args = d.item.arguments || m.args;
+            m.argRows = toolArgRows(m.args, currentLang.value);
+            m.summary = toolSummary(m.name, m.args, currentLang.value);
             m.status = d.item.status || 'completed';
           }
           continue;
@@ -508,8 +556,11 @@ export const EventStream = {
         if (type === 'response.output_item.added' && d.item && d.item.type === 'function_call_output') {
           const id = d.item.call_id;
           const m = toolsById.get(id);
-          const text = Array.isArray(d.item.output) && d.item.output[0] ? (d.item.output[0].text || '') : (d.item.output || '');
-          if (m) m.output = text;
+          const text = extractToolOutput(d.item);
+          if (m) {
+            m.output = text;
+            m.displayOutput = readableToolOutput(text, 12000, currentLang.value);
+          }
           continue;
         }
         // Ignore other types (response.created, response.in_progress, etc.)

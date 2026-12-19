@@ -1,5 +1,5 @@
 // Minimal service worker: cache app shell; API / SSE are never cached.
-const CACHE = 'hermes-taskboard-v16';
+const CACHE = 'hermes-taskboard-v18';
 const SHELL = [
   '/',
   '/index.html',
@@ -8,6 +8,7 @@ const SHELL = [
   '/assets/responsive.css',
   '/assets/vue.global.js',
   '/js/app.js',
+  '/js/attempt-routing.js',
   '/js/i18n.js',
   '/js/sound.js',
   '/js/pwa.js',

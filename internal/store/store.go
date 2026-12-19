@@ -365,10 +365,10 @@ type TaskFilter struct {
 // × 3 facets), we pull all four datasets in at most four queries and
 // zip them together in Go:
 //
-//   1. the task rows that match the filter
-//   2. task_tags rows for those task ids
-//   3. task_deps rows for those task ids
-//   4. attempt counts GROUP BY task_id
+//  1. the task rows that match the filter
+//  2. task_tags rows for those task ids
+//  3. task_deps rows for those task ids
+//  4. attempt counts GROUP BY task_id
 //
 // For 20 tasks this cuts ~60 queries down to ~4. The board SSE stream
 // fires this path on every state change, so the saving is real.
@@ -565,7 +565,7 @@ func (s *Store) CreateAttempt(ctx context.Context, a *Attempt) error {
 func (s *Store) UpdateAttemptState(ctx context.Context, id string, state AttemptState) error {
 	now := time.Now()
 	var endedAt any
-	if state == AttemptCompleted || state == AttemptFailed || state == AttemptCancelled {
+	if state == AttemptCompleted || state == AttemptFailed || state == AttemptCancelled || state == AttemptNeedsAttention {
 		endedAt = now.UnixMilli()
 	}
 	_, err := s.DB.ExecContext(ctx,
@@ -581,6 +581,23 @@ func (s *Store) UpdateAttemptState(ctx context.Context, id string, state Attempt
 		}
 	}
 	return err
+}
+
+func (s *Store) UpdateAttemptTarget(ctx context.Context, id, serverID, model string) error {
+	res, err := s.DB.ExecContext(ctx,
+		`UPDATE attempts SET server_id=?, model=? WHERE id=?`, serverID, model, id)
+	if err != nil {
+		return err
+	}
+	n, _ := res.RowsAffected()
+	if n == 0 {
+		return ErrNotFound
+	}
+	var taskID string
+	if err := s.DB.QueryRowContext(ctx, `SELECT task_id FROM attempts WHERE id=?`, id).Scan(&taskID); err == nil {
+		s.tc.invalidate(taskID)
+	}
+	return nil
 }
 
 func (s *Store) GetAttempt(ctx context.Context, id string) (*Attempt, error) {
@@ -656,7 +673,7 @@ func (s *Store) ListActiveAttempts(ctx context.Context) ([]*Attempt, error) {
 // AllAttemptsTerminal returns true if every attempt for task is in terminal state.
 func (s *Store) AllAttemptsTerminal(ctx context.Context, taskID string) (bool, int, error) {
 	rows, err := s.DB.QueryContext(ctx,
-		`SELECT COUNT(*), SUM(CASE WHEN state IN ('completed','failed','cancelled') THEN 1 ELSE 0 END) FROM attempts WHERE task_id=?`, taskID)
+		`SELECT COUNT(*), SUM(CASE WHEN state IN ('completed','failed','cancelled','needs_attention') THEN 1 ELSE 0 END) FROM attempts WHERE task_id=?`, taskID)
 	if err != nil {
 		return false, 0, err
 	}

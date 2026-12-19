@@ -5,6 +5,7 @@
 //   - GET  /v1/runs/{run_id}/events                   SSE stream of run events
 //   - GET  /v1/models                                 list configured model profiles
 //   - GET  /health, /health/detailed                  health check
+//
 // The client deliberately stays schema-light: Hermes event fields are forwarded as opaque maps.
 package hermes
 
@@ -24,19 +25,17 @@ import (
 
 // ResponseRequest is the input to CreateResponse.
 //
-// Conversation and PreviousResponseID together pin the new run to the same
-// Hermes session state. PreviousResponseID is the one OpenAI's Responses
-// API actually uses for chaining — Conversation is more of a tag. We send
-// both so Hermes has every hint we can give it to pick up where the last
-// turn left off; without PreviousResponseID a follow-up "continue" on an
-// existing Attempt lands as a cold start.
+// Use exactly one history source: a bounded transcript when changing servers,
+// a previous response ID within a server, or a new conversation tag.
 type ResponseRequest struct {
-	Conversation       string
-	PreviousResponseID string
-	Model              string
-	Input              string
-	SystemPrompt       string
-	Stream             bool
+	Conversation        string
+	PreviousResponseID  string
+	ConversationHistory []map[string]any
+	Model               string
+	WorkDir             string
+	Input               any
+	SystemPrompt        string
+	Stream              bool
 }
 
 // ResponseCreateResult is the minimal info we need from a response creation.
@@ -58,9 +57,10 @@ type HealthStatus struct {
 }
 
 type Model struct {
-	ID      string         `json:"id"`
-	Object  string         `json:"object,omitempty"`
-	Raw     map[string]any `json:"-"`
+	ID     string         `json:"id"`
+	Root   string         `json:"root,omitempty"` // resolved model; ID is the routable alias
+	Object string         `json:"object,omitempty"`
+	Raw    map[string]any `json:"-"`
 }
 
 // Client talks to one Hermes API server.
@@ -79,9 +79,9 @@ func NewClient(serverID, baseURL, apiKey string) *Client {
 		HTTP: &http.Client{
 			Timeout: 0, // streams have their own ctx
 			Transport: &http.Transport{
-				MaxIdleConns:        32,
-				MaxConnsPerHost:     16,
-				IdleConnTimeout:     90 * time.Second,
+				MaxIdleConns:          32,
+				MaxConnsPerHost:       16,
+				IdleConnTimeout:       90 * time.Second,
 				ResponseHeaderTimeout: 30 * time.Second,
 			},
 		},
@@ -157,8 +157,9 @@ func (c *Client) Models(ctx context.Context) ([]Model, error) {
 	out := []Model{}
 	for _, m := range wrap.Data {
 		id, _ := m["id"].(string)
+		root, _ := m["root"].(string)
 		obj, _ := m["object"].(string)
-		out = append(out, Model{ID: id, Object: obj, Raw: m})
+		out = append(out, Model{ID: id, Root: root, Object: obj, Raw: m})
 	}
 	return out, nil
 }
@@ -167,22 +168,27 @@ func (c *Client) Models(ctx context.Context) ([]Model, error) {
 // text/event-stream and returned via RawStream for the caller to consume.
 func (c *Client) CreateResponse(ctx context.Context, req ResponseRequest) (*ResponseCreateResult, error) {
 	body := map[string]any{
-		"model":        req.Model,
-		"input":        req.Input,
-		"stream":       req.Stream,
+		"model":  req.Model,
+		"input":  req.Input,
+		"stream": req.Stream,
 	}
 	// Hermes refuses `conversation` and `previous_response_id` together:
 	//   400 Bad Request: Cannot use both 'conversation' and 'previous_response_id'
 	// Prefer previous_response_id when we have one (it pins the exact
 	// ancestor turn); fall back to the conversation tag on the very first
 	// turn of an Attempt where there's nothing yet to chain from.
-	if req.PreviousResponseID != "" {
+	if len(req.ConversationHistory) > 0 {
+		body["conversation_history"] = req.ConversationHistory
+	} else if req.PreviousResponseID != "" {
 		body["previous_response_id"] = req.PreviousResponseID
 	} else if req.Conversation != "" {
 		body["conversation"] = req.Conversation
 	}
 	if req.SystemPrompt != "" {
 		body["instructions"] = req.SystemPrompt
+	}
+	if workDir := strings.TrimSpace(req.WorkDir); workDir != "" {
+		body["metadata"] = map[string]any{"hermes_workdir": workDir}
 	}
 
 	r, err := c.newReq(ctx, "POST", "/v1/responses", body)
@@ -204,7 +210,7 @@ func (c *Client) CreateResponse(ctx context.Context, req ResponseRequest) (*Resp
 	if !req.Stream {
 		defer resp.Body.Close()
 		var data struct {
-			ID   string `json:"id"`
+			ID    string `json:"id"`
 			RunID string `json:"run_id,omitempty"`
 		}
 		if err := json.NewDecoder(resp.Body).Decode(&data); err != nil {

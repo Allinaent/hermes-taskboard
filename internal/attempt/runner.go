@@ -6,9 +6,15 @@ package attempt
 
 import (
 	"context"
+	"encoding/base64"
 	"errors"
 	"fmt"
 	"log/slog"
+	"mime"
+	"os"
+	"path/filepath"
+	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -32,9 +38,15 @@ type Runner struct {
 	Pool   *hermes.Pool
 	Hub    *sse.Hub
 	Board  *board.Service
+	router *weightedRouter
 
-	mu     sync.Mutex
-	active map[string]*runCtx // attempt_id → live context
+	healthMu    sync.Mutex
+	healthCache map[string]backendHealth
+
+	mu       sync.Mutex
+	active   map[string]*runCtx // attempt_id → live context
+	startMu  sync.Mutex
+	targetMu sync.Mutex // serialize target changes with follow-up admission, never with an upstream call
 }
 
 type runCtx struct {
@@ -45,11 +57,24 @@ type runCtx struct {
 	running   bool
 }
 
+type backendHealth struct {
+	ok        bool
+	checkedAt time.Time
+}
+
+const backendHealthTTL = 30 * time.Second
+
+const (
+	migratedHistoryMaxChars   = 240_000
+	migratedHistoryMessageCap = 24_000
+)
+
 func New(cfg *config.Store, stores *store.Manager, fs *fsstore.Manager, users *userdir.Manager, pool *hermes.Pool, hub *sse.Hub, b *board.Service) *Runner {
 	return &Runner{
 		Cfg: cfg, Stores: stores, FS: fs, Users: users,
 		Pool: pool, Hub: hub, Board: b,
-		active: map[string]*runCtx{},
+		active: map[string]*runCtx{}, router: newWeightedRouter(),
+		healthCache: map[string]backendHealth{},
 	}
 }
 
@@ -121,8 +146,8 @@ func (r *Runner) ResumeOrphans(ctx context.Context, usernames []string) (resumed
 func (r *Runner) kickRestartAutoContinue(ctx context.Context, st *store.Store, fs *fsstore.FS, username string, a *store.Attempt, meta *store.AttemptMeta) bool {
 	markFailed := func(reason string) {
 		r.logSystemEvent(username, a.ID, "auto_resume_restart_abandoned", map[string]any{"reason": reason})
-		_ = st.UpdateAttemptState(ctx, a.ID, store.AttemptFailed)
-		r.broadcastStateChange(a.ID, store.AttemptFailed)
+		_ = st.UpdateAttemptState(ctx, a.ID, store.AttemptNeedsAttention)
+		r.broadcastStateChange(a.ID, store.AttemptNeedsAttention)
 		_ = r.Board.MaybeAdvanceAfterAttempt(ctx, st, a.TaskID)
 	}
 	if meta == nil {
@@ -136,7 +161,7 @@ func (r *Runner) kickRestartAutoContinue(ctx context.Context, st *store.Store, f
 	// Pick the recovery input: "continue" when prior turns are on record;
 	// otherwise rebuild the original task prompt so Hermes has context.
 	var input, kind string
-	if meta.Session.LatestResponseID != "" {
+	if meta.Session.LatestResponseID != "" || len(meta.MigratedHistory) != 0 {
 		input = AutoResumeMessage
 		kind = "continue"
 	} else {
@@ -279,6 +304,100 @@ func (r *Runner) resumeLoop(ctx context.Context, username, attemptID, runID stri
 // fully determines which Hermes profile the run targets (each API
 // server is tied to exactly one profile per Hermes docs).
 func (r *Runner) Start(ctx context.Context, username, taskID, serverID string) (*store.Attempt, error) {
+	return r.start(ctx, username, taskID, serverID)
+}
+
+// SwitchAttemptTarget changes only the selected conversation. Model routes
+// share a Hermes response store within a server, but not across servers.
+func (r *Runner) SwitchAttemptTarget(ctx context.Context, username, attemptID, serverID, model string) error {
+	serverID, model = strings.TrimSpace(serverID), strings.TrimSpace(model)
+	_, sv, usable, found := r.Users.FindServer(username, serverID)
+	if !found || !usable || serverID == "" {
+		return errors.New("backend not available")
+	}
+	if model == "" {
+		// Older clients sent only server_id to select the connection default.
+		model = serverModel(sv)
+	} else {
+		client, err := r.Pool.Get(serverID)
+		if err != nil {
+			return err
+		}
+		checkCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+		defer cancel()
+		models, err := client.Models(checkCtx)
+		if err != nil {
+			return errors.New("cannot verify backend model list")
+		}
+		// Unknown model names can silently fall back to the gateway default.
+		if !slices.ContainsFunc(models, func(m hermes.Model) bool { return m.ID == model }) {
+			return fmt.Errorf("model %q is not advertised by %s", model, serverID)
+		}
+	}
+	r.targetMu.Lock()
+	defer r.targetMu.Unlock()
+	r.mu.Lock()
+	_, active := r.active[attemptID]
+	r.mu.Unlock()
+	if active {
+		return errors.New("stop the active attempt before switching model")
+	}
+	st, err := r.Stores.Get(username)
+	if err != nil {
+		return err
+	}
+	att, err := st.GetAttempt(ctx, attemptID)
+	if err != nil {
+		return err
+	}
+	if att.State != store.AttemptCompleted && att.State != store.AttemptFailed && att.State != store.AttemptCancelled {
+		return errors.New("wait for this turn to finish before switching model")
+	}
+	fs := r.FS.Get(username)
+	meta, err := fs.LoadAttemptMeta(attemptID)
+	if err != nil || meta == nil || meta.ID != att.ID || meta.TaskID != att.TaskID {
+		return errors.New("attempt metadata unavailable")
+	}
+	oldServerID, oldModel := att.ServerID, att.Model
+	if serverID == oldServerID && oldModel == model {
+		return nil
+	}
+	replayed := 0
+	if serverID != oldServerID || meta.Session.LatestResponseID == "" {
+		history, err := r.migratedConversationHistory(username, attemptID)
+		if err != nil {
+			return err
+		}
+		if len(history) == 0 {
+			return errors.New("attempt has no replayable conversation")
+		}
+		replayed = len(history)
+		meta.MigratedHistory = history
+		meta.Session.LatestResponseID = ""
+	}
+	if err := st.UpdateAttemptTarget(ctx, attemptID, sv.ID, model); err != nil {
+		return err
+	}
+	meta.ServerID = sv.ID
+	meta.Model = model
+	meta.Session.CurrentRunID = ""
+	if err := fs.SaveAttemptMeta(meta); err != nil {
+		return errors.Join(err, st.UpdateAttemptTarget(context.WithoutCancel(ctx), attemptID, oldServerID, oldModel))
+	}
+	r.logSystemEvent(username, attemptID, "backend_switched", map[string]any{
+		"from_server_id": oldServerID,
+		"from_model":     oldModel,
+		"to_server_id":   sv.ID,
+		"to_model":       model,
+		"message_count":  replayed,
+	})
+	return nil
+}
+
+func (r *Runner) start(ctx context.Context, username, taskID, serverID string) (*store.Attempt, error) {
+	r.startMu.Lock()
+	defer r.startMu.Unlock()
+
 	st, err := r.Stores.Get(username)
 	if err != nil {
 		return nil, err
@@ -287,15 +406,11 @@ func (r *Runner) Start(ctx context.Context, username, taskID, serverID string) (
 	if err != nil {
 		return nil, err
 	}
-	sv, effModel := r.resolveServerModel(username, firstNonEmpty(serverID, task.PreferredServer))
-	if sv == nil {
-		return nil, errors.New("no hermes server configured")
-	}
-	if effModel == "" {
-		return nil, errors.New("no model resolvable")
-	}
-
 	cfg := r.Cfg.Snapshot()
+	sv, effModel, err := r.resolveDispatchTarget(ctx, username, task, serverID)
+	if err != nil {
+		return nil, err
+	}
 
 	// Global concurrency aggregates across ALL users' DBs.
 	allUsers := r.allUsernames()
@@ -348,7 +463,7 @@ func (r *Runner) Start(ctx context.Context, username, taskID, serverID string) (
 	}
 	initialInput := fmt.Sprintf("[tb-%s] # Task\n%s\n\n%s", idPrefix, task.Title, desc)
 
-		if task.Status != store.StatusExecute {
+	if task.Status != store.StatusExecute {
 		if err := r.Board.Transition(ctx, st, taskID, store.StatusExecute, board.KindAuto, "attempt_started"); err != nil {
 			slog.Error("attempt_started transition failed", "task_id", taskID, "from", task.Status, "to", "execute", "err", err)
 		}
@@ -365,8 +480,95 @@ func (r *Runner) Start(ctx context.Context, username, taskID, serverID string) (
 	return att, nil
 }
 
+func (r *Runner) migratedConversationHistory(username, sourceAttemptID string) ([]map[string]any, error) {
+	return r.replayHistory(username, sourceAttemptID, "")
+}
+
+// Imported attempts have a prefix not represented in their local event log.
+// Keep that prefix separate from snapshots made by later in-place switches.
+func (r *Runner) replayHistory(username, sourceAttemptID, currentInput string) ([]map[string]any, error) {
+	fs := r.FS.Get(username)
+	events, err := fs.ReadEventsRange(sourceAttemptID, 0, 0)
+	if err != nil {
+		return nil, err
+	}
+	messages := make([]map[string]any, 0)
+	if len(events) > 0 && events[0]["event"] == "conversation_migrated" {
+		meta, err := fs.LoadAttemptMeta(sourceAttemptID)
+		if err != nil || meta == nil {
+			return nil, errors.New("imported conversation unavailable")
+		}
+		n, _ := events[0]["message_count"].(float64)
+		if n > 0 && int(n) <= len(meta.MigratedHistory) {
+			messages = append(messages, meta.MigratedHistory[:int(n)]...)
+		}
+	}
+	for _, event := range events {
+		if event["event"] == "user_message" {
+			if text, ok := event["input"].(string); ok && strings.TrimSpace(text) != "" {
+				messages = append(messages, map[string]any{"role": "user", "content": capMigratedMessage(text)})
+			}
+			continue
+		}
+		data, _ := event["data"].(map[string]any)
+		if data["type"] != "response.output_text.done" {
+			continue
+		}
+		if text, ok := data["text"].(string); ok && strings.TrimSpace(text) != "" {
+			messages = append(messages, map[string]any{"role": "assistant", "content": capMigratedMessage(text)})
+		}
+	}
+	// SendMessage logs the current input before dispatch. On a stale ID, it
+	// belongs only in input, not in both input and conversation_history.
+	if currentInput != "" && len(messages) > 0 {
+		last := messages[len(messages)-1]
+		if last["role"] == "user" && last["content"] == capMigratedMessage(currentInput) {
+			messages = messages[:len(messages)-1]
+		}
+	}
+	return boundMigratedHistory(messages, migratedHistoryMaxChars), nil
+}
+
+func capMigratedMessage(text string) string {
+	runes := []rune(text)
+	if len(runes) <= migratedHistoryMessageCap {
+		return text
+	}
+	marker := "\n...[truncated for backend migration]...\n"
+	markerRunes := []rune(marker)
+	half := (migratedHistoryMessageCap - len(markerRunes)) / 2
+	return string(runes[:half]) + marker + string(runes[len(runes)-half:])
+}
+
+func boundMigratedHistory(messages []map[string]any, maxChars int) []map[string]any {
+	if len(messages) == 0 || maxChars <= 0 {
+		return nil
+	}
+	first := messages[0]
+	firstText, _ := first["content"].(string)
+	total := len([]rune(firstText))
+	start := len(messages)
+	for i := len(messages) - 1; i >= 1; i-- {
+		text, _ := messages[i]["content"].(string)
+		size := len([]rune(text))
+		if total+size > maxChars {
+			break
+		}
+		total += size
+		start = i
+	}
+	kept := make([]map[string]any, 0, 1+len(messages)-start)
+	kept = append(kept, first)
+	if start < len(messages) {
+		kept = append(kept, messages[start:]...)
+	}
+	return kept
+}
+
 // SendMessage enqueues a user message.
 func (r *Runner) SendMessage(ctx context.Context, username, attemptID, text string) error {
+	r.targetMu.Lock()
+	defer r.targetMu.Unlock()
 	st, err := r.Stores.Get(username)
 	if err != nil {
 		return err
@@ -382,7 +584,7 @@ func (r *Runner) SendMessage(ctx context.Context, username, attemptID, text stri
 	}
 	r.logSystemEvent(username, attemptID, "user_message", map[string]any{"input": text})
 
-	if att.State == store.AttemptCompleted || att.State == store.AttemptFailed || att.State == store.AttemptCancelled {
+	if att.State == store.AttemptCompleted || att.State == store.AttemptFailed || att.State == store.AttemptCancelled || att.State == store.AttemptNeedsAttention {
 		if err := st.UpdateAttemptState(ctx, attemptID, store.AttemptQueued); err != nil {
 			return err
 		}
@@ -497,7 +699,7 @@ func (r *Runner) loop(ctx context.Context, username, attemptID, firstInput strin
 				r.maybeAdvance(ctx, username, attemptID)
 				return
 			}
-			if err == nil && (att.State == store.AttemptCompleted || att.State == store.AttemptFailed || att.State == store.AttemptCancelled) {
+			if err == nil && (att.State == store.AttemptCompleted || att.State == store.AttemptFailed || att.State == store.AttemptCancelled || att.State == store.AttemptNeedsAttention) {
 				return
 			}
 		}
@@ -522,14 +724,26 @@ func (r *Runner) runOnce(ctx context.Context, username, attemptID, input string,
 	if err != nil {
 		return err
 	}
+	reqInput, err := r.responseInput(username, input)
+	if err != nil {
+		r.logSystemEvent(username, attemptID, "local_media_error", map[string]any{"message": err.Error()})
+		return err
+	}
 	req := hermes.ResponseRequest{
 		Conversation: att.ID,
 		Model:        att.Model,
-		Input:        input,
+		WorkDir:      r.serverWorkDir(username, att.ServerID),
+		Input:        reqInput,
 		Stream:       true,
 	}
-	if meta, _ := fs.LoadAttemptMeta(attemptID); meta != nil && meta.Session.LatestResponseID != "" {
+	meta, err := fs.LoadAttemptMeta(attemptID)
+	if err != nil || meta == nil || meta.ServerID != att.ServerID || meta.Model != att.Model {
+		return errors.New("attempt target metadata unavailable or inconsistent")
+	}
+	if meta.Session.LatestResponseID != "" {
 		req.PreviousResponseID = meta.Session.LatestResponseID
+	} else if len(meta.MigratedHistory) > 0 {
+		req.ConversationHistory = meta.MigratedHistory
 	}
 	req.SystemPrompt = r.buildSystemPrompt(ctx, username, att.TaskID)
 	if req.SystemPrompt != "" {
@@ -546,11 +760,17 @@ func (r *Runner) runOnce(ctx context.Context, username, attemptID, input string,
 				"previous_response_id": req.PreviousResponseID,
 				"err":                  err.Error(),
 			})
-			if meta, _ := fs.LoadAttemptMeta(attemptID); meta != nil {
-				meta.Session.LatestResponseID = ""
-				_ = fs.SaveAttemptMeta(meta)
+			history, historyErr := r.replayHistory(username, attemptID, input)
+			if historyErr != nil {
+				return historyErr
+			}
+			meta.Session.LatestResponseID = ""
+			meta.MigratedHistory = history
+			if saveErr := fs.SaveAttemptMeta(meta); saveErr != nil {
+				return saveErr
 			}
 			req.PreviousResponseID = ""
+			req.ConversationHistory = history
 			res, err = client.CreateResponse(ctx, req)
 		}
 		if err != nil {
@@ -574,6 +794,8 @@ func (r *Runner) runOnce(ctx context.Context, username, attemptID, input string,
 		}
 	}
 	r.logSystemEvent(username, attemptID, "run_start", map[string]any{
+		"server_id":            att.ServerID,
+		"model":                req.Model,
 		"run_id":               runID,
 		"response_id":          res.ResponseID,
 		"previous_response_id": req.PreviousResponseID,
@@ -593,10 +815,47 @@ func (r *Runner) runOnce(ctx context.Context, username, attemptID, input string,
 	}()
 
 	var sawCompleted bool
+	var sawUsefulOutput bool
+	var sawOutputField bool
+	var sawToolActivity bool
+	var responseFailedErr error
 	for e := range events {
 		r.handleEvent(username, attemptID, e)
-		if typ, _ := e.Data["type"].(string); typ == "response.completed" {
+		typ, _ := e.Data["type"].(string)
+		switch typ {
+		case "response.completed":
 			sawCompleted = true
+			if raw, present := e.Data["output_text"]; present {
+				sawOutputField = true
+				if text, ok := raw.(string); ok && strings.TrimSpace(text) != "" {
+					sawUsefulOutput = true
+				}
+			}
+		case "response.output_text.delta":
+			if delta, ok := e.Data["delta"].(string); ok && strings.TrimSpace(delta) != "" {
+				sawUsefulOutput = true
+			}
+		case "response.output_item.added", "response.output_item.done":
+			if item, ok := e.Data["item"].(map[string]any); ok {
+				kind, _ := item["type"].(string)
+				if kind == "function_call" || kind == "function_call_output" {
+					sawToolActivity = true
+				}
+				if kind == "function_call_output" {
+					sawUsefulOutput = true
+				}
+			}
+		case "response.failed":
+			message := "Hermes response failed"
+			if response, ok := e.Data["response"].(map[string]any); ok {
+				if failure, ok := response["error"].(map[string]any); ok {
+					if detail, ok := failure["message"].(string); ok && detail != "" {
+						message = detail
+					}
+				}
+			}
+			responseFailedErr = errors.New(message)
+			_ = r.recordFailure(username, attemptID, message, isRetryableProviderFailure(message), sawToolActivity)
 		}
 	}
 	err = <-streamErr
@@ -605,8 +864,14 @@ func (r *Runner) runOnce(ctx context.Context, username, attemptID, input string,
 	reason := store.DisconnectAbnormal
 	if errors.Is(err, context.Canceled) || errors.Is(ctx.Err(), context.Canceled) {
 		reason = store.DisconnectCancelled
-	} else if err == nil && sawCompleted {
+	} else if err == nil && (sawCompleted || responseFailedErr != nil) {
 		reason = store.DisconnectCompleted
+	}
+	if sawCompleted && sawOutputField && !sawUsefulOutput && responseFailedErr == nil {
+		reason = store.DisconnectAbnormal
+		r.logSystemEvent(username, attemptID, "empty_response", map[string]any{
+			"run_id": runID, "tool_activity": sawToolActivity,
+		})
 	}
 	if meta, _ := fs.LoadAttemptMeta(attemptID); meta != nil {
 		meta.Session.CurrentRunID = ""
@@ -625,6 +890,9 @@ func (r *Runner) runOnce(ctx context.Context, username, attemptID, input string,
 		})
 		return errAbnormalDisconnect
 	}
+	if responseFailedErr != nil {
+		return responseFailedErr
+	}
 	if err != nil && !errors.Is(err, context.Canceled) {
 		return err
 	}
@@ -632,6 +900,106 @@ func (r *Runner) runOnce(ctx context.Context, username, attemptID, input string,
 }
 
 var errAbnormalDisconnect = errors.New("abnormal SSE disconnect; awaiting auto-resume")
+
+func (r *Runner) recordFailure(username, attemptID, message string, retryable, toolActive bool) error {
+	fs := r.FS.Get(username)
+	meta, err := fs.LoadAttemptMeta(attemptID)
+	if err != nil || meta == nil {
+		return err
+	}
+	meta.LastFailure = &store.AttemptFailure{
+		Kind: "response_failed", Message: message, Retryable: retryable, ToolActive: toolActive,
+	}
+	return fs.SaveAttemptMeta(meta)
+}
+
+func isRetryableProviderFailure(message string) bool {
+	s := strings.ToLower(message)
+	for _, marker := range []string{"429", "500", "502", "503", "504", "timeout", "timed out", "overloaded", "temporarily unavailable", "connection"} {
+		if strings.Contains(s, marker) {
+			return true
+		}
+	}
+	return false
+}
+
+const (
+	maxInlineImageBytes      = 5 * 1024 * 1024
+	maxInlineImagesTotalSize = 5 * 1024 * 1024
+)
+
+var localImageMarkdownRE = regexp.MustCompile(`!\[([^\]]*)\]\(/uploads/([A-Za-z0-9._-]+)\)`)
+
+// responseInput converts authenticated, locally-stored image Markdown into
+// OpenAI Responses input_image parts. Remote/OSS Markdown remains text: the
+// provider can fetch those public URLs directly. A local image that cannot be
+// materialized is a hard error: the task must not run while silently losing
+// user-supplied visual context.
+func (r *Runner) responseInput(username, input string) (any, error) {
+	matches := localImageMarkdownRE.FindAllStringSubmatchIndex(input, -1)
+	if len(matches) == 0 {
+		return input, nil
+	}
+
+	type imagePart struct {
+		markdown string
+		url      string
+	}
+	images := make([]imagePart, 0, len(matches))
+	var totalImageBytes int64
+	for _, match := range matches {
+		markdown := input[match[0]:match[1]]
+		name := input[match[4]:match[5]]
+		path := filepath.Join(r.FS.UserRoot(username), "uploads", name)
+		info, err := os.Stat(path)
+		if err != nil {
+			return nil, fmt.Errorf("local image %q unavailable: %w", name, err)
+		}
+		if info.Size() > maxInlineImageBytes {
+			return nil, fmt.Errorf("local image %q is %d bytes; maximum inline size is %d", name, info.Size(), maxInlineImageBytes)
+		}
+		totalImageBytes += info.Size()
+		if totalImageBytes > maxInlineImagesTotalSize {
+			return nil, fmt.Errorf("combined local images are %d bytes; maximum inline total is %d", totalImageBytes, maxInlineImagesTotalSize)
+		}
+		data, err := os.ReadFile(path)
+		if err != nil {
+			return nil, fmt.Errorf("local image %q unreadable: %w", name, err)
+		}
+		mimeType := mime.TypeByExtension(strings.ToLower(filepath.Ext(name)))
+		if mimeType == "" || !strings.HasPrefix(mimeType, "image/") {
+			return nil, fmt.Errorf("local upload %q is not a supported image", name)
+		}
+		if semi := strings.IndexByte(mimeType, ';'); semi >= 0 {
+			mimeType = mimeType[:semi]
+		}
+		if mimeType == "image/svg+xml" {
+			return nil, fmt.Errorf("local image %q uses SVG; raster PNG/JPEG/WebP/GIF is required for multimodal input", name)
+		}
+		images = append(images, imagePart{
+			markdown: markdown,
+			url:      "data:" + mimeType + ";base64," + base64.StdEncoding.EncodeToString(data),
+		})
+	}
+	if len(images) == 0 {
+		return input, nil
+	}
+
+	text := input
+	parts := make([]any, 0, len(images)+1)
+	for _, image := range images {
+		text = strings.Replace(text, image.markdown, "", 1)
+	}
+	text = strings.TrimSpace(text)
+	if text == "" {
+		text = "Please inspect the attached image(s)."
+	}
+	parts = append(parts, map[string]any{"type": "input_text", "text": text})
+	for _, image := range images {
+		parts = append(parts, map[string]any{"type": "input_image", "image_url": image.url})
+	}
+	return []any{map[string]any{"role": "user", "content": parts}}, nil
+}
 
 // handleEvent is the single routing point for a Hermes SSE event.
 func (r *Runner) handleEvent(username, attemptID string, e hermes.Event) {
@@ -721,6 +1089,18 @@ func (r *Runner) LookupAttempt(ctx context.Context, attemptID string) (string, *
 	return r.Stores.FindAttempt(ctx, r.allUsernames(), attemptID)
 }
 
+// serverWorkDir resolves the server-local project directory configured for
+// the selected backend. Shared servers keep their owner's directory because
+// the path is interpreted by that Hermes host, not by Taskboard.
+func (r *Runner) serverWorkDir(username, serverID string) string {
+	for _, server := range r.Users.VisibleServers(username) {
+		if server.ID == serverID {
+			return strings.TrimSpace(server.WorkDir)
+		}
+	}
+	return ""
+}
+
 // buildSystemPrompt composes the first-turn system prompt from board
 // persona + tag system_prompts (looked up in the user's userdir tags).
 func (r *Runner) buildSystemPrompt(ctx context.Context, username, taskID string) string {
@@ -730,10 +1110,24 @@ func (r *Runner) buildSystemPrompt(ctx context.Context, username, taskID string)
 		return base
 	}
 	task, err := st.GetTask(ctx, taskID)
-	if err != nil || task == nil || len(task.Tags) == 0 {
+	if err != nil || task == nil {
 		return base
 	}
 	var extras []string
+	doc, _ := r.FS.Get(username).LoadTaskDoc(taskID)
+	penpotTask := strings.Contains(strings.ToLower(task.Title), "penpot")
+	if doc != nil && strings.Contains(strings.ToLower(doc.Description), "penpot") {
+		penpotTask = true
+	}
+	for _, tag := range task.Tags {
+		if strings.Contains(strings.ToLower(tag), "penpot") {
+			penpotTask = true
+			break
+		}
+	}
+	if penpotTask {
+		extras = append(extras, penpotMCPSystemPrompt)
+	}
 	for _, name := range task.Tags {
 		_, t, _, ok := r.Users.TagByName(username, name)
 		if !ok {
@@ -748,6 +1142,8 @@ func (r *Runner) buildSystemPrompt(ctx context.Context, username, taskID string)
 	}
 	return base + "\n\n" + strings.Join(extras, "\n\n")
 }
+
+const penpotMCPSystemPrompt = "For Penpot tasks, use the configured penpot MCP server directly: mcp.penpot.list_penpot_tools and mcp.penpot.call_penpot_tool. Do not use cua_repl, Chrome computer control, browser automation, or ask the user for Chrome-control authorization. If the Penpot plugin heartbeat is initially suspended, retry the penpot MCP call once; do not fall back to Chrome control."
 
 func (r *Runner) broadcastStateChange(attemptID string, state store.AttemptState) {
 	r.Hub.Publish("board", sse.Event{Event: "attempt.state_changed", Data: map[string]any{
@@ -790,11 +1186,97 @@ func (r *Runner) resolveServerModel(username, preferredServer string) (*userdir.
 	if sv == nil {
 		return nil, ""
 	}
-	profile := sv.Profile
-	if profile == "" {
-		profile = config.HermesDefaultAgent
+	return sv, serverModel(*sv)
+}
+
+// resolveDispatchTarget keeps explicit task/server choices pinned. Unpinned
+// tasks use smooth weighted round-robin over visible backends that still have
+// capacity; a full backend is skipped for this dispatch.
+func (r *Runner) resolveDispatchTarget(ctx context.Context, username string, task *store.Task, serverOverride string) (*userdir.HermesServer, string, error) {
+	explicit := firstNonEmpty(serverOverride, task.PreferredServer)
+	if explicit != "" {
+		_, selected, usable, found := r.Users.FindServer(username, explicit)
+		if !found || !usable {
+			return nil, "", fmt.Errorf("hermes server %q not configured", explicit)
+		}
+		return &selected, serverModel(selected), nil
 	}
-	return sv, profile
+
+	views := r.Users.VisibleServers(username)
+	if len(views) == 0 {
+		return nil, "", errors.New("no hermes server configured")
+	}
+	allUsers := r.allUsernames()
+	candidates := make([]weightedCandidate, 0, len(views))
+	byID := make(map[string]userdir.HermesServer, len(views))
+	seenIDs := make(map[string]struct{}, len(views))
+	for _, view := range views {
+		sv := view.HermesServer
+		if _, seen := seenIDs[sv.ID]; seen {
+			// VisibleServers lists the viewer's own entries first. Preserve
+			// that shadowing rule when another user's shared server reuses a
+			// private ID instead of silently routing with the other owner's key.
+			continue
+		}
+		seenIDs[sv.ID] = struct{}{}
+		model := serverModel(sv)
+		_, active, _, err := r.Stores.ActiveCounts(ctx, allUsers, sv.ID, model)
+		if err != nil {
+			return nil, "", err
+		}
+		if active >= sv.MaxConcurrent {
+			continue
+		}
+		if !r.backendHealthy(ctx, sv) {
+			continue
+		}
+		byID[sv.ID] = sv
+		candidates = append(candidates, weightedCandidate{Key: sv.ID, Weight: sv.LoadBalanceWeight})
+	}
+	key, ok := r.router.pick(username, candidates)
+	if !ok {
+		return nil, "", Concurrency("server")
+	}
+	sv := byID[key]
+	return &sv, serverModel(sv), nil
+}
+
+func serverModel(sv userdir.HermesServer) string {
+	if strings.TrimSpace(sv.Model) != "" {
+		return strings.TrimSpace(sv.Model)
+	}
+	if strings.TrimSpace(sv.Profile) != "" {
+		return strings.TrimSpace(sv.Profile)
+	}
+	return config.HermesDefaultAgent
+}
+
+func (r *Runner) backendHealthy(ctx context.Context, sv userdir.HermesServer) bool {
+	now := time.Now()
+	cacheKey := sv.ID + "\x00" + strings.TrimRight(sv.BaseURL, "/")
+	r.healthMu.Lock()
+	cached, ok := r.healthCache[cacheKey]
+	if ok && now.Sub(cached.checkedAt) < backendHealthTTL {
+		r.healthMu.Unlock()
+		return cached.ok
+	}
+	r.healthMu.Unlock()
+
+	client, err := r.Pool.Get(sv.ID)
+	if err != nil || client.BaseURL != strings.TrimRight(sv.BaseURL, "/") {
+		// A just-edited backend can race the pool reload. Probe the selected
+		// endpoint directly rather than consulting a stale client by id.
+		client = hermes.NewClient(sv.ID, sv.BaseURL, r.Users.DecryptedAPIKey(&sv))
+	}
+	checkCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	status, err := client.Health(checkCtx)
+	healthy := err == nil && status.OK
+
+	r.healthMu.Lock()
+	r.healthCache[cacheKey] = backendHealth{ok: healthy, checkedAt: now}
+	r.healthMu.Unlock()
+	return healthy
 }
 
 // allUsernames returns every cached username. Primarily used by
