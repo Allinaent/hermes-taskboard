@@ -32,6 +32,7 @@ type ResponseRequest struct {
 	PreviousResponseID  string
 	ConversationHistory []map[string]any
 	Model               string
+	ReasoningEffort     string
 	WorkDir             string
 	Input               any
 	SystemPrompt        string
@@ -171,6 +172,9 @@ func (c *Client) CreateResponse(ctx context.Context, req ResponseRequest) (*Resp
 		"model":  req.Model,
 		"input":  req.Input,
 		"stream": req.Stream,
+	}
+	if effort := strings.TrimSpace(req.ReasoningEffort); effort != "" {
+		body["model_options"] = map[string]any{"reasoning": map[string]any{"effort": effort}}
 	}
 	// Hermes refuses `conversation` and `previous_response_id` together:
 	//   400 Bad Request: Cannot use both 'conversation' and 'previous_response_id'

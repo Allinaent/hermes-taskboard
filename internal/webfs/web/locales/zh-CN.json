@@ -74,6 +74,8 @@
   "field.server": "服务器 / Backend",
   "field.default": "（默认）",
   "field.auto_load_balance": "自动负载均衡",
+  "field.reasoning_effort": "推理强度",
+  "field.reasoning_default": "使用后端默认值",
   "field.username": "用户名",
   "field.password": "密码",
   "field.old_password": "旧密码",

@@ -84,6 +84,15 @@ func Open(path string) (*sql.DB, error) {
 // migrate applies idempotent ALTERs for column additions on pre-existing DBs.
 // SQLite lacks IF NOT EXISTS on ADD COLUMN, so we inspect PRAGMA first.
 func migrate(ctx context.Context, db *sql.DB) error {
+	hasReasoning, err := columnExists(ctx, db, "tasks", "reasoning_effort")
+	if err != nil {
+		return err
+	}
+	if !hasReasoning {
+		if _, err := db.ExecContext(ctx, `ALTER TABLE tasks ADD COLUMN reasoning_effort TEXT`); err != nil {
+			return fmt.Errorf("add tasks.reasoning_effort: %w", err)
+		}
+	}
 	// tasks.position — older DBs don't have it.
 	has, err := columnExists(ctx, db, "tasks", "position")
 	if err != nil {

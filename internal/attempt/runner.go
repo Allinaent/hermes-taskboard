@@ -350,7 +350,7 @@ func (r *Runner) SwitchAttemptTarget(ctx context.Context, username, attemptID, s
 	if err != nil {
 		return err
 	}
-	if att.State != store.AttemptCompleted && att.State != store.AttemptFailed && att.State != store.AttemptCancelled {
+	if att.State != store.AttemptCompleted && att.State != store.AttemptFailed && att.State != store.AttemptCancelled && att.State != store.AttemptNeedsAttention {
 		return errors.New("wait for this turn to finish before switching model")
 	}
 	fs := r.FS.Get(username)
@@ -732,9 +732,16 @@ func (r *Runner) runOnce(ctx context.Context, username, attemptID, input string,
 	req := hermes.ResponseRequest{
 		Conversation: att.ID,
 		Model:        att.Model,
-		WorkDir:      r.serverWorkDir(username, att.ServerID),
-		Input:        reqInput,
-		Stream:       true,
+		ReasoningEffort: func() string {
+			task, _ := st.GetTask(ctx, att.TaskID)
+			if task != nil {
+				return task.ReasoningEffort
+			}
+			return ""
+		}(),
+		WorkDir: r.serverWorkDir(username, att.ServerID),
+		Input:   reqInput,
+		Stream:  true,
 	}
 	meta, err := fs.LoadAttemptMeta(attemptID)
 	if err != nil || meta == nil || meta.ServerID != att.ServerID || meta.Model != att.Model {

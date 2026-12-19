@@ -290,7 +290,7 @@ const NewTaskModal = {
     return {
       form: {
         title: '', description: '', priority: 3, trigger_mode: 'auto',
-        preferred_server: this.$root.state.servers.find(s => s.is_default)?.id ?? '', tags: [], dependencies: [],
+        preferred_server: this.$root.state.servers.find(s => s.is_default)?.id ?? '', reasoning_effort: '', tags: [], dependencies: [],
       },
       // Auto-fullscreen on phones (< 768 px) to mirror TaskModal's
       // behaviour — the small-window mode wastes too much real
@@ -357,6 +357,13 @@ const NewTaskModal = {
             </select>
           </div>
           <div class="form-row">
+            <label>{{ $t('field.reasoning_effort') }} <span class="optional">({{ $t('field.optional') }})</span></label>
+            <select v-model="form.reasoning_effort">
+              <option value="">{{ $t('field.reasoning_default') }}</option>
+              <option v-for="effort in ['minimal','low','medium','high','xhigh','max','ultra']" :key="effort" :value="effort">{{ effort }}</option>
+            </select>
+          </div>
+          <div class="form-row">
             <label>{{ $t('field.tags') }} <span class="optional">({{ $t('field.optional') }})</span></label>
             <tag-input v-model="form.tags" :placeholder="$t('placeholder.tags')"></tag-input>
           </div>
@@ -382,6 +389,7 @@ const NewTaskModal = {
           priority: this.form.priority,
           trigger_mode: this.form.trigger_mode,
           preferred_server: this.form.preferred_server,
+          reasoning_effort: this.form.reasoning_effort,
           status: 'draft', // new tasks land in Draft
           tags: this.form.tags,
           dependencies: this.form.dependencies.filter((d) => d.task_id),
@@ -636,7 +644,7 @@ const TaskModal = {
       editing: false,
       form: {
         title: '', description: '', priority: 3, trigger_mode: 'auto',
-        preferred_server: '',
+        preferred_server: '', reasoning_effort: '',
         tags: [], dependencies: [],
       },
       attempts: [],
@@ -868,6 +876,13 @@ const TaskModal = {
                 <option v-for="s in $root.state.servers" :key="s.id" :value="s.id">
                   {{ s.name || s.id }} · {{ s.model || s.profile || 'hermes-agent' }}
                 </option>
+              </select>
+            </div>
+            <div class="form-row">
+              <label>{{ $t('field.reasoning_effort') }} <span class="optional">({{ $t('field.optional') }})</span></label>
+              <select v-model="form.reasoning_effort">
+                <option value="">{{ $t('field.reasoning_default') }}</option>
+                <option v-for="effort in ['minimal','low','medium','high','xhigh','max','ultra']" :key="effort" :value="effort">{{ effort }}</option>
               </select>
             </div>
             <div class="form-row">
@@ -1112,6 +1127,7 @@ const TaskModal = {
             priority: r.task.priority,
             trigger_mode: r.task.trigger_mode,
             preferred_server: r.task.preferred_server || '',
+            reasoning_effort: r.task.reasoning_effort || '',
             tags: [...(r.task.tags || [])],
             dependencies: deps,
           };
@@ -1170,6 +1186,7 @@ const TaskModal = {
           priority: this.form.priority,
           trigger_mode: this.form.trigger_mode,
           preferred_server: this.form.preferred_server,
+          reasoning_effort: this.form.reasoning_effort,
           tags: this.form.tags,
           dependencies: this.form.dependencies.filter((d) => d.task_id),
         };

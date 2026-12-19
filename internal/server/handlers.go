@@ -57,6 +57,7 @@ type createTaskReq struct {
 	Status          string            `json:"status,omitempty"`
 	TriggerMode     string            `json:"trigger_mode,omitempty"`
 	PreferredServer string            `json:"preferred_server,omitempty"`
+	ReasoningEffort string            `json:"reasoning_effort,omitempty"`
 	Tags            []string          `json:"tags,omitempty"`
 	Dependencies    []json.RawMessage `json:"dependencies,omitempty"`
 }
@@ -120,6 +121,7 @@ func (s *Server) hCreateTask(w http.ResponseWriter, r *http.Request) {
 		Priority:           priority,
 		TriggerMode:        trig,
 		PreferredServer:    req.PreferredServer,
+		ReasoningEffort:    req.ReasoningEffort,
 		Tags:               req.Tags,
 		Dependencies:       normalizeDeps(req.Dependencies),
 		DescriptionExcerpt: truncExcerpt(req.Description, 200),
@@ -207,6 +209,7 @@ type patchTaskReq struct {
 	Priority        *int               `json:"priority,omitempty"`
 	TriggerMode     *string            `json:"trigger_mode,omitempty"`
 	PreferredServer *string            `json:"preferred_server,omitempty"`
+	ReasoningEffort *string            `json:"reasoning_effort,omitempty"`
 	Tags            *[]string          `json:"tags,omitempty"`
 	Dependencies    *[]json.RawMessage `json:"dependencies,omitempty"`
 }
@@ -237,6 +240,9 @@ func (s *Server) hPatchTask(w http.ResponseWriter, r *http.Request, id string) {
 	}
 	if req.PreferredServer != nil {
 		t.PreferredServer = *req.PreferredServer
+	}
+	if req.ReasoningEffort != nil {
+		t.ReasoningEffort = *req.ReasoningEffort
 	}
 	if req.Tags != nil {
 		t.Tags = *req.Tags

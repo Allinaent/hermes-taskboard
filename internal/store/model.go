@@ -23,12 +23,12 @@ const (
 type AttemptState string
 
 const (
-	AttemptQueued     AttemptState = "queued"
-	AttemptRunning    AttemptState = "running"
-	AttemptNeedsInput AttemptState = "needs_input"
-	AttemptCompleted  AttemptState = "completed"
-	AttemptFailed     AttemptState = "failed"
-	AttemptCancelled  AttemptState = "cancelled"
+	AttemptQueued         AttemptState = "queued"
+	AttemptRunning        AttemptState = "running"
+	AttemptNeedsInput     AttemptState = "needs_input"
+	AttemptCompleted      AttemptState = "completed"
+	AttemptFailed         AttemptState = "failed"
+	AttemptCancelled      AttemptState = "cancelled"
 	AttemptNeedsAttention AttemptState = "needs_attention"
 )
 
@@ -55,6 +55,7 @@ type Task struct {
 	Priority           int         `json:"priority"`
 	TriggerMode        TriggerMode `json:"trigger_mode"`
 	PreferredServer    string      `json:"preferred_server,omitempty"`
+	ReasoningEffort    string      `json:"reasoning_effort,omitempty"`
 	Position           int64       `json:"position"`
 	CreatedAt          time.Time   `json:"created_at"`
 	UpdatedAt          time.Time   `json:"updated_at"`

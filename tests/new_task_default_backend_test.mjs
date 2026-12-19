@@ -62,3 +62,10 @@ test('default selection is configuration-driven, not hardcoded to Codex', () => 
   const modal = createModal([{ id: 'another-worker', is_default: true }]);
   assert.equal(modal.instance.form.preferred_server, 'another-worker');
 });
+
+test('new-task form submits the selected reasoning effort', async () => {
+  const modal = createModal(servers);
+  modal.instance.form.reasoning_effort = 'high';
+  await modal.save();
+  assert.equal(modal.requests[0].body.reasoning_effort, 'high');
+});
