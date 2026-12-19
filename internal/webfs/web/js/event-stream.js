@@ -58,14 +58,14 @@ export const EventStream = {
     canSendContinue() {
       if (this.switchingModel) return false;
       const s = this.attemptState;
-      return s === 'needs_input' || s === 'completed' || s === 'failed' || s === 'cancelled';
+      return s === 'needs_input' || s === 'completed' || s === 'failed' || s === 'cancelled' || s === 'needs_attention';
     },
     // Label shifts subtly with state so the user knows whether
     // "continue" means "pick up where you stopped" or "retry the
     // run that just blew up". Same action either way.
     continuePillLabel() {
       const s = this.attemptState;
-      if (s === 'failed') return this.$t('event.click_to_retry');
+      if (s === 'failed' || s === 'needs_attention') return this.$t('event.click_to_retry');
       return this.$t('event.click_to_continue');
     },
   },
@@ -500,6 +500,10 @@ export const EventStream = {
               ts: e.ts,
               key: 'ar' + e.seq,
             });
+          } else if (e.event === 'empty_response') {
+            out.push({ kind: 'abnormal', label: '⚠ 模型返回空结果，未计为完成', detail: 'Taskboard will keep this attempt recoverable.', ts: e.ts, key: 'empty' + e.seq });
+          } else if (e.event === 'needs_attention') {
+            out.push({ kind: 'abnormal', label: '⚠ 自动恢复次数已用尽，需要人工处理', detail: e.reason || '', ts: e.ts, key: 'na' + e.seq });
           }
           continue;
         }

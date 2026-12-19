@@ -964,6 +964,7 @@ const TaskModal = {
                   <div class="meta">{{ serverDisplay(a.server_id) }}</div>
                   <div class="time">{{ formatTime(a.started_at) }}</div>
                   <div class="shortid">{{ a.id.slice(0,8) }}</div>
+                  <div v-if="a.state === 'needs_attention'" class="attempt-warning">{{ $t('attempt.needs_attention_hint') }}</div>
                   <button v-if="canDeleteAttempt(a) && confirmDeleteAttemptId !== a.id"
                           class="danger small attempt-del-btn"
                           :title="$t('action.delete_attempt')"

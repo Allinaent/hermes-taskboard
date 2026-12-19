@@ -146,8 +146,8 @@ func (r *Runner) ResumeOrphans(ctx context.Context, usernames []string) (resumed
 func (r *Runner) kickRestartAutoContinue(ctx context.Context, st *store.Store, fs *fsstore.FS, username string, a *store.Attempt, meta *store.AttemptMeta) bool {
 	markFailed := func(reason string) {
 		r.logSystemEvent(username, a.ID, "auto_resume_restart_abandoned", map[string]any{"reason": reason})
-		_ = st.UpdateAttemptState(ctx, a.ID, store.AttemptFailed)
-		r.broadcastStateChange(a.ID, store.AttemptFailed)
+		_ = st.UpdateAttemptState(ctx, a.ID, store.AttemptNeedsAttention)
+		r.broadcastStateChange(a.ID, store.AttemptNeedsAttention)
 		_ = r.Board.MaybeAdvanceAfterAttempt(ctx, st, a.TaskID)
 	}
 	if meta == nil {
@@ -584,7 +584,7 @@ func (r *Runner) SendMessage(ctx context.Context, username, attemptID, text stri
 	}
 	r.logSystemEvent(username, attemptID, "user_message", map[string]any{"input": text})
 
-	if att.State == store.AttemptCompleted || att.State == store.AttemptFailed || att.State == store.AttemptCancelled {
+	if att.State == store.AttemptCompleted || att.State == store.AttemptFailed || att.State == store.AttemptCancelled || att.State == store.AttemptNeedsAttention {
 		if err := st.UpdateAttemptState(ctx, attemptID, store.AttemptQueued); err != nil {
 			return err
 		}
@@ -699,7 +699,7 @@ func (r *Runner) loop(ctx context.Context, username, attemptID, firstInput strin
 				r.maybeAdvance(ctx, username, attemptID)
 				return
 			}
-			if err == nil && (att.State == store.AttemptCompleted || att.State == store.AttemptFailed || att.State == store.AttemptCancelled) {
+			if err == nil && (att.State == store.AttemptCompleted || att.State == store.AttemptFailed || att.State == store.AttemptCancelled || att.State == store.AttemptNeedsAttention) {
 				return
 			}
 		}
@@ -815,6 +815,9 @@ func (r *Runner) runOnce(ctx context.Context, username, attemptID, input string,
 	}()
 
 	var sawCompleted bool
+	var sawUsefulOutput bool
+	var sawOutputField bool
+	var sawToolActivity bool
 	var responseFailedErr error
 	for e := range events {
 		r.handleEvent(username, attemptID, e)
@@ -822,6 +825,26 @@ func (r *Runner) runOnce(ctx context.Context, username, attemptID, input string,
 		switch typ {
 		case "response.completed":
 			sawCompleted = true
+			if raw, present := e.Data["output_text"]; present {
+				sawOutputField = true
+				if text, ok := raw.(string); ok && strings.TrimSpace(text) != "" {
+					sawUsefulOutput = true
+				}
+			}
+		case "response.output_text.delta":
+			if delta, ok := e.Data["delta"].(string); ok && strings.TrimSpace(delta) != "" {
+				sawUsefulOutput = true
+			}
+		case "response.output_item.added", "response.output_item.done":
+			if item, ok := e.Data["item"].(map[string]any); ok {
+				kind, _ := item["type"].(string)
+				if kind == "function_call" || kind == "function_call_output" {
+					sawToolActivity = true
+				}
+				if kind == "function_call_output" {
+					sawUsefulOutput = true
+				}
+			}
 		case "response.failed":
 			message := "Hermes response failed"
 			if response, ok := e.Data["response"].(map[string]any); ok {
@@ -832,6 +855,7 @@ func (r *Runner) runOnce(ctx context.Context, username, attemptID, input string,
 				}
 			}
 			responseFailedErr = errors.New(message)
+			_ = r.recordFailure(username, attemptID, message, isRetryableProviderFailure(message), sawToolActivity)
 		}
 	}
 	err = <-streamErr
@@ -842,6 +866,12 @@ func (r *Runner) runOnce(ctx context.Context, username, attemptID, input string,
 		reason = store.DisconnectCancelled
 	} else if err == nil && (sawCompleted || responseFailedErr != nil) {
 		reason = store.DisconnectCompleted
+	}
+	if sawCompleted && sawOutputField && !sawUsefulOutput && responseFailedErr == nil {
+		reason = store.DisconnectAbnormal
+		r.logSystemEvent(username, attemptID, "empty_response", map[string]any{
+			"run_id": runID, "tool_activity": sawToolActivity,
+		})
 	}
 	if meta, _ := fs.LoadAttemptMeta(attemptID); meta != nil {
 		meta.Session.CurrentRunID = ""
@@ -870,6 +900,28 @@ func (r *Runner) runOnce(ctx context.Context, username, attemptID, input string,
 }
 
 var errAbnormalDisconnect = errors.New("abnormal SSE disconnect; awaiting auto-resume")
+
+func (r *Runner) recordFailure(username, attemptID, message string, retryable, toolActive bool) error {
+	fs := r.FS.Get(username)
+	meta, err := fs.LoadAttemptMeta(attemptID)
+	if err != nil || meta == nil {
+		return err
+	}
+	meta.LastFailure = &store.AttemptFailure{
+		Kind: "response_failed", Message: message, Retryable: retryable, ToolActive: toolActive,
+	}
+	return fs.SaveAttemptMeta(meta)
+}
+
+func isRetryableProviderFailure(message string) bool {
+	s := strings.ToLower(message)
+	for _, marker := range []string{"429", "500", "502", "503", "504", "timeout", "timed out", "overloaded", "temporarily unavailable", "connection"} {
+		if strings.Contains(s, marker) {
+			return true
+		}
+	}
+	return false
+}
 
 const (
 	maxInlineImageBytes      = 5 * 1024 * 1024

@@ -565,7 +565,7 @@ func (s *Store) CreateAttempt(ctx context.Context, a *Attempt) error {
 func (s *Store) UpdateAttemptState(ctx context.Context, id string, state AttemptState) error {
 	now := time.Now()
 	var endedAt any
-	if state == AttemptCompleted || state == AttemptFailed || state == AttemptCancelled {
+	if state == AttemptCompleted || state == AttemptFailed || state == AttemptCancelled || state == AttemptNeedsAttention {
 		endedAt = now.UnixMilli()
 	}
 	_, err := s.DB.ExecContext(ctx,
@@ -673,7 +673,7 @@ func (s *Store) ListActiveAttempts(ctx context.Context) ([]*Attempt, error) {
 // AllAttemptsTerminal returns true if every attempt for task is in terminal state.
 func (s *Store) AllAttemptsTerminal(ctx context.Context, taskID string) (bool, int, error) {
 	rows, err := s.DB.QueryContext(ctx,
-		`SELECT COUNT(*), SUM(CASE WHEN state IN ('completed','failed','cancelled') THEN 1 ELSE 0 END) FROM attempts WHERE task_id=?`, taskID)
+		`SELECT COUNT(*), SUM(CASE WHEN state IN ('completed','failed','cancelled','needs_attention') THEN 1 ELSE 0 END) FROM attempts WHERE task_id=?`, taskID)
 	if err != nil {
 		return false, 0, err
 	}

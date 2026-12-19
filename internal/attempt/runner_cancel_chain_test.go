@@ -185,6 +185,14 @@ func (f *fakeHermes) handle(w http.ResponseWriter, r *http.Request) {
 		})
 		return
 	}
+	if mode == "empty" {
+		writeEvent(map[string]any{
+			"type":        "response.completed",
+			"response":    map[string]any{"id": id},
+			"output_text": "",
+		})
+		return
+	}
 
 	// Complete the response.
 	writeEvent(map[string]any{
@@ -782,5 +790,23 @@ func TestResponseFailedIsTerminalAndDoesNotAutoResume(t *testing.T) {
 	}
 	if meta.Session.LastDisconnectReason != store.DisconnectCompleted {
 		t.Fatalf("disconnect reason = %q, want terminal completed transport", meta.Session.LastDisconnectReason)
+	}
+}
+
+func TestEmptyResponseCompletedIsNotSuccessful(t *testing.T) {
+	h := newHarness(t)
+	attID := h.newAttempt()
+	h.fake.setMode("empty")
+
+	err := h.runner.runOnce(context.Background(), h.username, attID, "do the work", true)
+	if !errors.Is(err, errAbnormalDisconnect) {
+		t.Fatalf("empty response must enter guarded recovery, got %v", err)
+	}
+	meta, loadErr := h.fs.LoadAttemptMeta(attID)
+	if loadErr != nil {
+		t.Fatal(loadErr)
+	}
+	if meta.Session.LastDisconnectReason != store.DisconnectAbnormal {
+		t.Fatalf("disconnect reason = %q, want abnormal", meta.Session.LastDisconnectReason)
 	}
 }

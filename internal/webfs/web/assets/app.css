@@ -188,6 +188,7 @@ body.dragging-active .column-drop-zone > .empty {
 .p1 { background: var(--p1); } .p2 { background: var(--p2); } .p3 { background: var(--p3); color: #222; } .p4 { background: var(--p4); color: #fff; } .p5 { background: var(--p5); }
 .tag-chip { background: color-mix(in srgb, var(--text) 10%, transparent); padding: 1px 8px; border-radius: 10px; font-size: 11px; color: var(--text-dim); }
 .attempt-badge { background: var(--accent); color: #fff; padding: 1px 7px; border-radius: 10px; font-size: 11px; font-weight: 700; }
+.attempt-warning { color: var(--warning); font-size: 11px; line-height: 1.3; margin-top: 3px; }
 
 /* drag clone + placeholder */
 .card-drag-clone {

@@ -29,6 +29,7 @@ const (
 	AttemptCompleted  AttemptState = "completed"
 	AttemptFailed     AttemptState = "failed"
 	AttemptCancelled  AttemptState = "cancelled"
+	AttemptNeedsAttention AttemptState = "needs_attention"
 )
 
 // TaskDep is a single dependency edge: the current task won't be dispatched
@@ -105,6 +106,14 @@ type AttemptMeta struct {
 	Session         AttemptSession   `json:"session"`
 	Summary         string           `json:"summary,omitempty"`
 	MigratedHistory []map[string]any `json:"migrated_history,omitempty"`
+	LastFailure     *AttemptFailure  `json:"last_failure,omitempty"`
+}
+
+type AttemptFailure struct {
+	Kind       string `json:"kind,omitempty"`
+	Message    string `json:"message,omitempty"`
+	Retryable  bool   `json:"retryable"`
+	ToolActive bool   `json:"tool_active"`
 }
 
 // DisconnectReason classifies why a Hermes SSE stream stopped. Stored
