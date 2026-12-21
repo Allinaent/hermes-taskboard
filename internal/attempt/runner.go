@@ -379,10 +379,6 @@ func (r *Runner) start(ctx context.Context, username, taskID, serverID, requeste
 	}
 	if requestedModel = strings.TrimSpace(requestedModel); requestedModel != "" {
 		task.PreferredModel = requestedModel
-		if strings.Contains(requestedModel, "::") {
-			parts := strings.SplitN(requestedModel, "::", 2)
-			task.PreferredModel = parts[1]
-		}
 	}
 	cfg := r.Cfg.Snapshot()
 	sv, effModel, err := r.resolveDispatchTarget(ctx, username, task, serverID)
