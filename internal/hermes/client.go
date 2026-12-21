@@ -80,7 +80,7 @@ func qualifiedModelTarget(model, provider string) (string, string) {
 		if provider == "" {
 			provider = strings.TrimSpace(p)
 		}
-		if strings.HasPrefix(provider, "custom:") == false && strings.HasPrefix(p, "custom:") {
+		if !strings.HasPrefix(provider, "custom:") && strings.HasPrefix(p, "custom:") {
 			provider = strings.TrimSpace(p)
 		}
 		// The provider is sent separately to Hermes. Never send the picker alias
