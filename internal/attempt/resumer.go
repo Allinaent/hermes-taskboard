@@ -45,6 +45,10 @@ func (rz *Resumer) tick(ctx context.Context) {
 	if rz.Runner == nil {
 		return
 	}
+	// Admit recovery and manual follow-ups under the same lock. Never queue a
+	// synthetic continue behind a turn the user has already started.
+	rz.Runner.targetMu.Lock()
+	defer rz.Runner.targetMu.Unlock()
 	owned, err := rz.Runner.Stores.ListAllActiveAttempts(ctx, rz.Runner.allUsernames())
 	if err != nil {
 		rz.log().Warn("resumer list failed", "err", err)
@@ -65,7 +69,7 @@ func (rz *Resumer) tick(ctx context.Context) {
 		if err != nil || meta == nil {
 			continue
 		}
-		if meta.Session.LastDisconnectReason != store.DisconnectAbnormal {
+		if meta.Session.CurrentRunID != "" || meta.Session.LastDisconnectReason != store.DisconnectAbnormal {
 			continue
 		}
 		if meta.Session.ContinueResumeCount >= AutoResumeMaxRetries {
@@ -80,7 +84,10 @@ func (rz *Resumer) tick(ctx context.Context) {
 
 		meta.Session.ContinueResumeCount++
 		meta.Session.LastContinueAt = now
-		_ = fs.SaveAttemptMeta(meta)
+		if err := fs.SaveAttemptMeta(meta); err != nil {
+			rz.log().Warn("cannot persist retry count", "attempt", a.ID, "err", err)
+			continue
+		}
 
 		rz.Runner.logSystemEvent(oa.Username, a.ID, "auto_resume", map[string]any{
 			"retry_count": meta.Session.ContinueResumeCount,
@@ -93,28 +100,8 @@ func (rz *Resumer) tick(ctx context.Context) {
 			"retry", meta.Session.ContinueResumeCount,
 			"max", AutoResumeMaxRetries,
 		)
-		sctx, cancel := context.WithTimeout(ctx, 10*time.Second)
-		if err := rz.autoSend(sctx, oa.Username, a.ID, AutoResumeMessage); err != nil {
-			rz.log().Warn("auto-resume send failed", "attempt", a.ID, "err", err)
-		}
-		cancel()
+		rz.Runner.startLoop(oa.Username, a.ID, AutoResumeMessage)
 	}
-}
-
-func (rz *Resumer) autoSend(ctx context.Context, username, attemptID, text string) error {
-	rz.Runner.mu.Lock()
-	rc, live := rz.Runner.active[attemptID]
-	rz.Runner.mu.Unlock()
-	if live {
-		select {
-		case rc.queue <- text:
-		default:
-			return errContinueQueueFull
-		}
-		return nil
-	}
-	rz.Runner.startLoop(username, attemptID, text)
-	return nil
 }
 
 func (rz *Resumer) markNeedsAttention(ctx context.Context, username, attemptID string) error {
@@ -136,9 +123,3 @@ func (rz *Resumer) log() *slog.Logger {
 	}
 	return slog.Default()
 }
-
-type sentinelErr string
-
-func (e sentinelErr) Error() string { return string(e) }
-
-const errContinueQueueFull sentinelErr = "continue queue full"

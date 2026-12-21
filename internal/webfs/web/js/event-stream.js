@@ -503,7 +503,10 @@ export const EventStream = {
           } else if (e.event === 'empty_response') {
             out.push({ kind: 'abnormal', label: '⚠ 模型返回空结果，未计为完成', detail: 'Taskboard will keep this attempt recoverable.', ts: e.ts, key: 'empty' + e.seq });
           } else if (e.event === 'needs_attention') {
-            out.push({ kind: 'abnormal', label: '⚠ 自动恢复次数已用尽，需要人工处理', detail: e.reason || '', ts: e.ts, key: 'na' + e.seq });
+            const label = e.reason === 'auto_resume_exhausted' ? 'event.exhausted' : 'event.unconfirmed';
+            out.push({ kind: 'abnormal', label: '⚠ ' + this.$t(label), detail: e.reason || '', ts: e.ts, key: 'na' + e.seq });
+          } else if (e.event === 'response_recovered') {
+            out.push({ kind: 'assistant', text: e.text, ts: e.ts, key: 'recovered' + e.seq, seq: e.seq });
           }
           continue;
         }

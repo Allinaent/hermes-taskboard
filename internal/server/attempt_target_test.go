@@ -35,7 +35,7 @@ func TestAttemptTargetSameServerModel(t *testing.T) {
 			}
 			calls <- body
 			w.Header().Set("Content-Type", "text/event-stream")
-			fmt.Fprint(w, "data: {\"type\":\"response.completed\",\"response\":{\"id\":\"new-response\"}}\n\n")
+			fmt.Fprint(w, "data: {\"type\":\"response.completed\",\"response\":{\"id\":\"new-response\"},\"output_text\":\"ok\"}\n\n")
 		default:
 			http.NotFound(w, r)
 		}

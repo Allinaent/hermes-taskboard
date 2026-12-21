@@ -164,6 +164,7 @@ const Card = {
         <span class="priority-badge" :class="'p' + task.priority">P{{ task.priority }}</span>
         <span v-if="task.active_attempts" class="attempt-badge running">▶ {{ task.active_attempts }}</span>
         <span v-else-if="task.attempt_count" class="attempt-badge">{{ task.attempt_count }}</span>
+        <span v-if="task.status === 'execute' && task.unresolved_attempts" class="attempt-warning">⚠ {{ $t('attempt.state.needs_attention') }} {{ task.unresolved_attempts }}</span>
         <span v-for="tag in task.tags" :key="tag" class="tag-chip">{{ tag }}</span>
         <span v-if="task.dependencies && task.dependencies.length" class="tag-chip" :title="$t('card.deps')">⛓ {{ depCount }}</span>
       </div>
@@ -184,7 +185,8 @@ const Card = {
       //   (none)      — static card, no animation.
       const t = this.task;
       const running = (t.active_attempts || 0) > 0;
-      const needsInput = (t.needs_input_attempts || 0) > 0 || (!running && t.status === 'verify');
+      const needsInput = (t.needs_input_attempts || 0) > 0 || (!running && t.status === 'verify') ||
+        (t.status === 'execute' && t.unresolved_attempts > 0);
       const c = [];
       if (running) c.push('running');
       else if (needsInput) c.push('needs-input');
@@ -1921,10 +1923,11 @@ const ChatSidebarPanel = {
         <div v-for="task in tasks" :key="task.id"
              class="sidebar-task-item"
              :data-task-id="task.id"
-             :class="{ active: task.id === selectedTaskId, running: task.active_attempts > 0, 'needs-input': !task.active_attempts && task.needs_input_attempts > 0 }"
+             :class="{ active: task.id === selectedTaskId, running: task.active_attempts > 0, 'needs-input': !task.active_attempts && (task.needs_input_attempts > 0 || (status === 'execute' && task.unresolved_attempts > 0)) }"
              @pointerdown="e => onItemPointerDown(e, task)"
              @click="e => onItemClick(e, task)">
           <span class="sidebar-task-name">{{ task.title }}</span>
+          <span v-if="status === 'execute' && task.unresolved_attempts" class="attempt-warning" :title="$t('attempt.state.needs_attention')">⚠ {{ task.unresolved_attempts }}</span>
           <span class="priority-badge tiny" :class="'p' + task.priority">P{{ task.priority }}</span>
           <span v-if="task.active_attempts" class="attempt-badge running tiny">▶</span>
         </div>
@@ -2144,6 +2147,7 @@ const ChatWorkspace = {
                     <div class="state" :class="a.state">{{ $t('attempt.state.' + a.state) }}</div>
                     <div class="meta">{{ serverDisplay(a.server_id) }}</div>
                     <div class="time">{{ formatTime(a.started_at) }}</div>
+                    <div v-if="a.state === 'needs_attention'" class="attempt-warning">{{ $t('attempt.needs_attention_hint') }}</div>
                     <button v-if="canDeleteAttempt(a) && confirmDeleteAttemptId !== a.id" class="danger small attempt-del-btn" @click.stop="confirmDeleteAttemptId = a.id">✕</button>
                     <button v-else-if="canDeleteAttempt(a)" class="danger small attempt-del-btn" @click.stop="deleteAttempt(a.id)">{{ $t('action.confirm_delete') }}</button>
                   </div>

@@ -65,7 +65,7 @@ Backend:
 
 - **Single Go binary** (`-data ./data`) plus a Docker image (`successage/hermes-taskboard`).
 - **Three-level concurrency gates** — global, per-server, per-(server, profile).
-- **Resume orphan attempts** — taskboard restart reconnects to mid-flight Hermes runs via `/v1/runs/{id}/events`; only attempts whose remote run is genuinely gone get marked failed.
+- **Recover interrupted attempts** — on restart, Taskboard retrieves a saved response via `/v1/responses/{id}` or reconnects to a run via `/v1/runs/{id}/events`. Progress and EOF are not proof of success. If the result cannot be confirmed, review the last actions and continue the same attempt. Unresolved attempts block automatic Verify.
 - **Tag prompt injection** — sent as `instructions` (the Hermes equivalent of a `role=system` message) on every turn.
 - **Encrypted API key storage** (AEAD with `data/.secret`).
 - **Filesystem reaper** — purges `data/attempt/{id}/` directories older than the configured retention.
@@ -346,7 +346,7 @@ Hermes Agent 本身负责调用工具、编辑文件、执行 shell 命令。本
 
 - **单一 Go 二进制**（`-data ./data`），同时提供 Docker 镜像（`successage/hermes-taskboard`）。
 - **三层并发闸门** —— 全局、单个 Server、单个 (server, profile) 三级独立配额。
-- **重连孤儿 Attempt** —— taskboard 重启后自动通过 `/v1/runs/{id}/events` 重连进行中的 Hermes run；只有 Hermes 那边确实结束的才标 failed。
+- **恢复中断的执行** —— 重启后按 ID 通过 `/v1/responses/{id}` 核对已保存的答复，或通过 `/v1/runs/{id}/events` 重连。进度消息、工具输出和断流都不算完成。若显示“需要处理”，请核对最后的操作后在原对话继续；仍有失败或待确认的执行时，任务不会自动进入验收。
 - **标签 Prompt 注入** —— 每轮都通过 `instructions`（Hermes 上等价于 `role=system`）发出。
 - **API key 加密存储**（AEAD + `data/.secret`）。
 - **文件清扫** —— 超过保留期的 `data/attempt/{id}/` 目录自动清掉。

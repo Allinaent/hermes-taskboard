@@ -18,6 +18,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"strings"
 	"sync"
 	"time"
@@ -51,6 +52,9 @@ type ResponseCreateResult struct {
 type Event struct {
 	Data map[string]any
 }
+
+// EventHandler returns false to close the response body at a terminal event.
+type EventHandler func(Event) bool
 
 type HealthStatus struct {
 	OK      bool           `json:"ok"`
@@ -225,9 +229,33 @@ func (c *Client) CreateResponse(ctx context.Context, req ResponseRequest) (*Resp
 	return &ResponseCreateResult{RawStream: resp.Body}, nil
 }
 
-// StreamRunEvents subscribes to /v1/runs/{runID}/events as SSE and forwards to `out`.
-// The function returns when the stream is closed or ctx is done.
-func (c *Client) StreamRunEvents(ctx context.Context, runID string, out chan<- Event) error {
+func (c *Client) GetResponse(ctx context.Context, id string) (map[string]any, error) {
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	req, err := c.newReq(ctx, http.MethodGet, "/v1/responses/"+url.PathEscape(id), nil)
+	if err != nil {
+		return nil, err
+	}
+	resp, err := c.HTTP.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("retrieve response: %s", resp.Status)
+	}
+	var result map[string]any
+	if err := json.NewDecoder(resp.Body).Decode(&result); err != nil {
+		return nil, err
+	}
+	if result["id"] != id {
+		return nil, errors.New("stored response ID mismatch")
+	}
+	return result, nil
+}
+
+// StreamRunEvents subscribes to /v1/runs/{runID}/events as SSE.
+func (c *Client) StreamRunEvents(ctx context.Context, runID string, handle EventHandler) error {
 	r, err := c.newReq(ctx, "GET", "/v1/runs/"+runID+"/events", nil)
 	if err != nil {
 		return err
@@ -242,13 +270,13 @@ func (c *Client) StreamRunEvents(ctx context.Context, runID string, out chan<- E
 		b, _ := io.ReadAll(resp.Body)
 		return fmt.Errorf("hermes run events: %s: %s", resp.Status, string(b))
 	}
-	return consumeSSE(ctx, resp.Body, out)
+	return consumeSSE(ctx, resp.Body, handle)
 }
 
 // StreamResponseBody reads an SSE body directly (when CreateResponse Stream=true returned RawStream).
-func StreamResponseBody(ctx context.Context, body io.ReadCloser, out chan<- Event) error {
+func StreamResponseBody(ctx context.Context, body io.ReadCloser, handle EventHandler) error {
 	defer body.Close()
-	return consumeSSE(ctx, body, out)
+	return consumeSSE(ctx, body, handle)
 }
 
 // CancelRun calls POST /v1/runs/{id}/cancel.
@@ -269,8 +297,7 @@ func (c *Client) CancelRun(ctx context.Context, runID string) error {
 	return nil
 }
 
-// consumeSSE parses `data:` lines and pushes JSON objects to out.
-func consumeSSE(ctx context.Context, body io.Reader, out chan<- Event) error {
+func consumeSSE(ctx context.Context, body io.Reader, handle EventHandler) error {
 	br := bufio.NewReader(body)
 	var buf strings.Builder
 	for {
@@ -292,19 +319,11 @@ func consumeSSE(ctx context.Context, body io.Reader, out chan<- Event) error {
 					return nil
 				}
 				var obj map[string]any
-				if jerr := json.Unmarshal([]byte(raw), &obj); jerr == nil {
-					select {
-					case out <- Event{Data: obj}:
-					case <-ctx.Done():
-						return ctx.Err()
-					}
-				} else {
-					// non-JSON data: wrap as a plain event
-					select {
-					case out <- Event{Data: map[string]any{"raw": raw}}:
-					case <-ctx.Done():
-						return ctx.Err()
-					}
+				if jerr := json.Unmarshal([]byte(raw), &obj); jerr != nil {
+					obj = map[string]any{"raw": raw}
+				}
+				if !handle(Event{Data: obj}) {
+					return nil
 				}
 			}
 			if errors.Is(err, io.EOF) {

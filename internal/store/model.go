@@ -65,6 +65,7 @@ type Task struct {
 	AttemptCount       int         `json:"attempt_count"`
 	ActiveAttempts     int         `json:"active_attempts"`      // queued + running + needs_input
 	NeedsInputAttempts int         `json:"needs_input_attempts"` // subset of ActiveAttempts
+	UnresolvedAttempts int         `json:"unresolved_attempts"`  // failed or awaiting confirmation
 }
 
 // ScheduleKind is retained for DB column symmetry but only one value is
@@ -122,9 +123,10 @@ type AttemptFailure struct {
 type DisconnectReason string
 
 const (
-	DisconnectCompleted DisconnectReason = "completed" // clean end after response.completed
-	DisconnectCancelled DisconnectReason = "cancelled" // user hit Stop (ctx cancelled)
-	DisconnectAbnormal  DisconnectReason = "abnormal"  // network drop, 5xx, taskboard crash, …
+	DisconnectCompleted   DisconnectReason = "completed" // clean end after response.completed
+	DisconnectUnconfirmed DisconnectReason = "unconfirmed"
+	DisconnectCancelled   DisconnectReason = "cancelled" // user hit Stop (ctx cancelled)
+	DisconnectAbnormal    DisconnectReason = "abnormal"  // network drop, 5xx, taskboard crash, …
 )
 
 type AttemptSession struct {

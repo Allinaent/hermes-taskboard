@@ -78,21 +78,11 @@ func New(cfg *config.Store, stores *store.Manager, fs *fsstore.Manager, users *u
 	}
 }
 
-// ResumeOrphans reattaches to Hermes runs that were in-flight when the
-// previous process died. Iterates every user's DB.
-//
-// Recovery strategy, in priority order:
-//  1. If the stored run_id is still streaming on Hermes, reattach to
-//     it. Pure recovery — no extra prompt, no turn cost.
-//  2. Otherwise (run_id missing, or Hermes forgot the run), fall back
-//     to kicking an auto-continue. The Hermes conversation — keyed by
-//     attempt.ID — is preserved even when the SSE run is gone, so a
-//     fresh turn with previous_response_id picks up where the prior
-//     completed turn left off.
-//  3. If even that isn't possible (no prior completed turn + task
-//     details unreadable), or if the attempt has already burned
-//     AutoResumeMaxRetries of auto-continues, only then mark Failed.
+// ResumeOrphans retrieves responses or reattaches to runs without issuing
+// another prompt. Only attempts without an in-flight ID can be retried.
 func (r *Runner) ResumeOrphans(ctx context.Context, usernames []string) (resumed, failed int, err error) {
+	r.targetMu.Lock()
+	defer r.targetMu.Unlock()
 	owned, err := r.Stores.ListAllActiveAttempts(ctx, usernames)
 	if err != nil {
 		return 0, 0, err
@@ -100,6 +90,12 @@ func (r *Runner) ResumeOrphans(ctx context.Context, usernames []string) (resumed
 	for _, oa := range owned {
 		a := oa.Attempt
 		if a.State != store.AttemptRunning && a.State != store.AttemptQueued {
+			continue
+		}
+		r.mu.Lock()
+		_, live := r.active[a.ID]
+		r.mu.Unlock()
+		if live {
 			continue
 		}
 		fs := r.FS.Get(oa.Username)
@@ -139,10 +135,7 @@ func (r *Runner) ResumeOrphans(ctx context.Context, usernames []string) (resumed
 	return resumed, failed, nil
 }
 
-// kickRestartAutoContinue rescues an orphan whose live Hermes run could
-// not be reattached. Returns true when an auto-continue was launched,
-// false when the attempt was marked Failed instead (no conversation
-// state or retries exhausted).
+// kickRestartAutoContinue marks ambiguous outcomes for review instead of replaying them.
 func (r *Runner) kickRestartAutoContinue(ctx context.Context, st *store.Store, fs *fsstore.FS, username string, a *store.Attempt, meta *store.AttemptMeta) bool {
 	markFailed := func(reason string) {
 		r.logSystemEvent(username, a.ID, "auto_resume_restart_abandoned", map[string]any{"reason": reason})
@@ -152,6 +145,10 @@ func (r *Runner) kickRestartAutoContinue(ctx context.Context, st *store.Store, f
 	}
 	if meta == nil {
 		markFailed("no_meta")
+		return false
+	}
+	if meta.Session.CurrentRunID != "" || meta.Session.LastDisconnectReason == store.DisconnectUnconfirmed {
+		markFailed("unconfirmed")
 		return false
 	}
 	if meta.Session.ContinueResumeCount >= AutoResumeMaxRetries {
@@ -212,6 +209,8 @@ func (r *Runner) rebuildInitialInput(ctx context.Context, st *store.Store, fs *f
 // TryReconnect opens a fresh SSE subscription to the Hermes run for
 // attemptID (must belong to username).
 func (r *Runner) TryReconnect(ctx context.Context, username, attemptID string) (string, error) {
+	r.targetMu.Lock()
+	defer r.targetMu.Unlock()
 	r.mu.Lock()
 	_, live := r.active[attemptID]
 	r.mu.Unlock()
@@ -242,8 +241,6 @@ func (r *Runner) TryReconnect(ctx context.Context, username, attemptID string) (
 	return "reconnected", nil
 }
 
-// resumeAttempt spawns a goroutine that tails `/v1/runs/{runID}/events`
-// and feeds handleEvent.
 func (r *Runner) resumeAttempt(username, attemptID, serverID, runID string) error {
 	client, err := r.Pool.Get(serverID)
 	if err != nil {
@@ -258,45 +255,15 @@ func (r *Runner) resumeAttempt(username, attemptID, serverID, runID string) erro
 	rc := &runCtx{username: username, cancel: cancel, queue: make(chan string, 32)}
 	r.active[attemptID] = rc
 	r.mu.Unlock()
-	go r.resumeLoop(ctx, username, attemptID, runID, client, rc)
-	return nil
-}
-
-func (r *Runner) resumeLoop(ctx context.Context, username, attemptID, runID string, client *hermes.Client, rc *runCtx) {
-	defer func() {
-		r.mu.Lock()
-		delete(r.active, attemptID)
-		r.mu.Unlock()
-	}()
-	events := make(chan hermes.Event, 64)
-	streamErr := make(chan error, 1)
-	go func() {
-		streamErr <- client.StreamRunEvents(ctx, runID, events)
-		close(events)
-	}()
-	for e := range events {
-		r.handleEvent(username, attemptID, e)
-	}
-	err := <-streamErr
-	r.logSystemEvent(username, attemptID, "run_end", map[string]any{"run_id": runID, "err": errStr(err), "resumed": true})
-	cctx := context.Background()
-	st, serr := r.Stores.Get(username)
-	if serr != nil {
-		return
-	}
-	att, gerr := st.GetAttempt(cctx, attemptID)
-	if gerr != nil || att == nil {
-		return
-	}
-	if att.State == store.AttemptRunning || att.State == store.AttemptQueued {
-		final := store.AttemptCompleted
-		if err != nil && !errors.Is(err, context.Canceled) {
-			final = store.AttemptFailed
+	go r.loop(ctx, username, attemptID, rc, func() error {
+		if strings.HasPrefix(runID, "resp_") {
+			return r.consumeTurn(ctx, username, attemptID, client, runID, true, nil)
 		}
-		_ = st.UpdateAttemptState(cctx, attemptID, final)
-		r.broadcastStateChange(attemptID, final)
-		_ = r.Board.MaybeAdvanceAfterAttempt(cctx, st, att.TaskID)
-	}
+		return r.consumeTurn(ctx, username, attemptID, client, runID, true, func(handle hermes.EventHandler) error {
+			return client.StreamRunEvents(ctx, runID, handle)
+		})
+	})
+	return nil
 }
 
 // Start creates a new Attempt for the given user's task and drives it.
@@ -510,6 +477,12 @@ func (r *Runner) replayHistory(username, sourceAttemptID, currentInput string) (
 			}
 			continue
 		}
+		if event["event"] == "response_recovered" {
+			if text, ok := event["text"].(string); ok && strings.TrimSpace(text) != "" {
+				messages = append(messages, map[string]any{"role": "assistant", "content": capMigratedMessage(text)})
+			}
+			continue
+		}
 		data, _ := event["data"].(map[string]any)
 		if data["type"] != "response.output_text.done" {
 			continue
@@ -617,6 +590,8 @@ func (r *Runner) SendMessage(ctx context.Context, username, attemptID, text stri
 // retry. AttemptCancelled remains a valid legacy state for existing
 // rows; no new writes produce it.
 func (r *Runner) Cancel(ctx context.Context, username, attemptID string) error {
+	r.targetMu.Lock()
+	defer r.targetMu.Unlock()
 	r.mu.Lock()
 	rc, ok := r.active[attemptID]
 	r.mu.Unlock()
@@ -653,56 +628,50 @@ func (r *Runner) startLoop(username, attemptID, firstInput string) {
 	r.active[attemptID] = rc
 	r.mu.Unlock()
 
-	go r.loop(ctx, username, attemptID, firstInput, rc)
+	go r.loop(ctx, username, attemptID, rc, func() error {
+		return r.runOnce(ctx, username, attemptID, firstInput, true)
+	})
 }
 
-func (r *Runner) loop(ctx context.Context, username, attemptID, firstInput string, rc *runCtx) {
+func (r *Runner) loop(ctx context.Context, username, attemptID string, rc *runCtx, firstTurn func() error) {
+	st, err := r.Stores.Get(username)
+	if err == nil {
+		err = firstTurn()
+	}
+	// Either consume the next authorized message or retire the owner before
+	// SendMessage can enqueue behind a terminal state.
+	r.targetMu.Lock()
+	for err == nil && ctx.Err() == nil && len(rc.queue) > 0 {
+		input := <-rc.queue
+		r.targetMu.Unlock()
+		err = r.runOnce(ctx, username, attemptID, input, false)
+		r.targetMu.Lock()
+	}
+	defer r.targetMu.Unlock()
 	defer func() {
 		r.mu.Lock()
 		delete(r.active, attemptID)
 		r.mu.Unlock()
+		rc.cancel()
 	}()
-	st, err := r.Stores.Get(username)
-	if err != nil {
+	if ctx.Err() != nil || st == nil || errors.Is(err, errAbnormalDisconnect) {
 		return
 	}
-	pending := firstInput
-	isFirst := true
-	for {
-		if pending != "" {
-			if err := r.runOnce(ctx, username, attemptID, pending, isFirst); err != nil {
-				if errors.Is(err, errAbnormalDisconnect) {
-					return
-				}
-				r.logSystemEvent(username, attemptID, "error", map[string]any{"msg": err.Error()})
-				_ = st.UpdateAttemptState(ctx, attemptID, store.AttemptFailed)
-				r.broadcastStateChange(attemptID, store.AttemptFailed)
-				r.maybeAdvance(ctx, username, attemptID)
-				return
-			}
-			pending = ""
-			isFirst = false
-		}
-		select {
-		case <-ctx.Done():
-			return
-		case nxt, ok := <-rc.queue:
-			if !ok {
-				return
-			}
-			pending = nxt
-		case <-time.After(50 * time.Millisecond):
-			att, err := st.GetAttempt(ctx, attemptID)
-			if err == nil && (att.State == store.AttemptRunning || att.State == store.AttemptQueued) {
-				_ = st.UpdateAttemptState(ctx, attemptID, store.AttemptCompleted)
-				r.broadcastStateChange(attemptID, store.AttemptCompleted)
-				r.maybeAdvance(ctx, username, attemptID)
-				return
-			}
-			if err == nil && (att.State == store.AttemptCompleted || att.State == store.AttemptFailed || att.State == store.AttemptCancelled || att.State == store.AttemptNeedsAttention) {
-				return
-			}
-		}
+	state := store.AttemptCompleted
+	if errors.Is(err, errUnconfirmed) {
+		state = store.AttemptNeedsAttention
+		r.logSystemEvent(username, attemptID, "needs_attention", map[string]any{"reason": err.Error()})
+	} else if err != nil {
+		state = store.AttemptFailed
+		r.logSystemEvent(username, attemptID, "error", map[string]any{"msg": err.Error()})
+	}
+	if err := st.UpdateAttemptState(ctx, attemptID, state); err != nil {
+		r.logSystemEvent(username, attemptID, "error", map[string]any{"msg": err.Error()})
+		return
+	}
+	r.broadcastStateChange(attemptID, state)
+	if state == store.AttemptCompleted {
+		r.maybeAdvance(ctx, username, attemptID)
 	}
 }
 
@@ -785,20 +754,10 @@ func (r *Runner) runOnce(ctx context.Context, username, attemptID, input string,
 		}
 	}
 	runID := res.RunID
-	if meta, _ := fs.LoadAttemptMeta(attemptID); meta != nil {
-		dirty := false
-		if runID != "" {
-			meta.Session.CurrentRunID = runID
-			meta.Session.Runs = append(meta.Session.Runs, runID)
-			dirty = true
-		}
-		if res.ResponseID != "" {
-			meta.Session.LatestResponseID = res.ResponseID
-			dirty = true
-		}
-		if dirty {
-			_ = fs.SaveAttemptMeta(meta)
-		}
+	if runID != "" {
+		meta.Session.CurrentRunID = runID
+		meta.Session.Runs = append(meta.Session.Runs, runID)
+		_ = fs.SaveAttemptMeta(meta)
 	}
 	r.logSystemEvent(username, attemptID, "run_start", map[string]any{
 		"server_id":            att.ServerID,
@@ -808,117 +767,18 @@ func (r *Runner) runOnce(ctx context.Context, username, attemptID, input string,
 		"previous_response_id": req.PreviousResponseID,
 	})
 
-	events := make(chan hermes.Event, 64)
-	streamErr := make(chan error, 1)
-	go func() {
+	return r.consumeTurn(ctx, username, attemptID, client, runID, false, func(handle hermes.EventHandler) error {
 		if res.RawStream != nil {
-			streamErr <- hermes.StreamResponseBody(ctx, res.RawStream, events)
-		} else if runID != "" {
-			streamErr <- client.StreamRunEvents(ctx, runID, events)
-		} else {
-			streamErr <- errors.New("no stream available")
+			return hermes.StreamResponseBody(ctx, res.RawStream, handle)
 		}
-		close(events)
-	}()
-
-	var sawCompleted bool
-	var sawUsefulOutput bool
-	var sawOutputField bool
-	var sawToolActivity bool
-	var responseFailedErr error
-	for e := range events {
-		r.handleEvent(username, attemptID, e)
-		typ, _ := e.Data["type"].(string)
-		switch typ {
-		case "response.completed":
-			sawCompleted = true
-			if raw, present := e.Data["output_text"]; present {
-				sawOutputField = true
-				if text, ok := raw.(string); ok && strings.TrimSpace(text) != "" {
-					sawUsefulOutput = true
-				}
-			}
-		case "response.output_text.delta":
-			if delta, ok := e.Data["delta"].(string); ok && strings.TrimSpace(delta) != "" {
-				sawUsefulOutput = true
-			}
-		case "response.output_item.added", "response.output_item.done":
-			if item, ok := e.Data["item"].(map[string]any); ok {
-				kind, _ := item["type"].(string)
-				if kind == "function_call" || kind == "function_call_output" {
-					sawToolActivity = true
-				}
-				if kind == "function_call_output" {
-					sawUsefulOutput = true
-				}
-			}
-		case "response.failed":
-			message := "Hermes response failed"
-			if response, ok := e.Data["response"].(map[string]any); ok {
-				if failure, ok := response["error"].(map[string]any); ok {
-					if detail, ok := failure["message"].(string); ok && detail != "" {
-						message = detail
-					}
-				}
-			}
-			responseFailedErr = errors.New(message)
-			_ = r.recordFailure(username, attemptID, message, isRetryableProviderFailure(message), sawToolActivity)
+		if runID != "" {
+			return client.StreamRunEvents(ctx, runID, handle)
 		}
-	}
-	err = <-streamErr
-	r.logSystemEvent(username, attemptID, "run_end", map[string]any{"run_id": runID, "err": errStr(err)})
-
-	reason := store.DisconnectAbnormal
-	if errors.Is(err, context.Canceled) || errors.Is(ctx.Err(), context.Canceled) {
-		reason = store.DisconnectCancelled
-	} else if err == nil && (sawCompleted || responseFailedErr != nil) {
-		reason = store.DisconnectCompleted
-	}
-	if sawCompleted && sawOutputField && !sawUsefulOutput && responseFailedErr == nil {
-		reason = store.DisconnectAbnormal
-		r.logSystemEvent(username, attemptID, "empty_response", map[string]any{
-			"run_id": runID, "tool_activity": sawToolActivity,
-		})
-	}
-	if meta, _ := fs.LoadAttemptMeta(attemptID); meta != nil {
-		meta.Session.CurrentRunID = ""
-		meta.Session.LastDisconnectReason = reason
-		meta.Session.LastDisconnectAt = time.Now().Unix()
-		if reason == store.DisconnectCompleted {
-			meta.Session.ContinueResumeCount = 0
-		}
-		_ = fs.SaveAttemptMeta(meta)
-	}
-	if reason == store.DisconnectAbnormal {
-		r.logSystemEvent(username, attemptID, "abnormal_disconnect", map[string]any{
-			"run_id":  runID,
-			"err":     errStr(err),
-			"ctx_err": errStr(ctx.Err()),
-		})
-		return errAbnormalDisconnect
-	}
-	if responseFailedErr != nil {
-		return responseFailedErr
-	}
-	if err != nil && !errors.Is(err, context.Canceled) {
-		return err
-	}
-	return nil
+		return errors.New("no stream available")
+	})
 }
 
 var errAbnormalDisconnect = errors.New("abnormal SSE disconnect; awaiting auto-resume")
-
-func (r *Runner) recordFailure(username, attemptID, message string, retryable, toolActive bool) error {
-	fs := r.FS.Get(username)
-	meta, err := fs.LoadAttemptMeta(attemptID)
-	if err != nil || meta == nil {
-		return err
-	}
-	meta.LastFailure = &store.AttemptFailure{
-		Kind: "response_failed", Message: message, Retryable: retryable, ToolActive: toolActive,
-	}
-	return fs.SaveAttemptMeta(meta)
-}
 
 func isRetryableProviderFailure(message string) bool {
 	s := strings.ToLower(message)
@@ -1037,24 +897,6 @@ func (r *Runner) handleEvent(username, attemptID string, e hermes.Event) {
 			_ = st.UpdateAttemptState(context.Background(), attemptID, store.AttemptNeedsInput)
 		}
 		r.broadcastStateChange(attemptID, store.AttemptNeedsInput)
-	}
-	if typ == "response.completed" {
-		if meta, _ := fs.LoadAttemptMeta(attemptID); meta != nil {
-			changed := false
-			if out, ok := e.Data["output_text"].(string); ok {
-				meta.Summary = out
-				changed = true
-			}
-			if resp, ok := e.Data["response"].(map[string]any); ok {
-				if rid, ok := resp["id"].(string); ok && rid != "" {
-					meta.Session.LatestResponseID = rid
-					changed = true
-				}
-			}
-			if changed {
-				_ = fs.SaveAttemptMeta(meta)
-			}
-		}
 	}
 }
 

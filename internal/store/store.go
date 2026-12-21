@@ -337,11 +337,12 @@ func (s *Store) GetTask(ctx context.Context, id string) (*Task, error) {
 	if err := s.loadTaskTagsDeps(ctx, t); err != nil {
 		return nil, err
 	}
-	cnt, active, ni, err := s.attemptCounts(ctx, id)
+	cnt, active, ni, unresolved, err := s.attemptCounts(ctx, id)
 	if err != nil {
 		return nil, err
 	}
 	t.AttemptCount, t.ActiveAttempts, t.NeedsInputAttempts = cnt, active, ni
+	t.UnresolvedAttempts = unresolved
 	s.tc.put(id, t)
 	// Return a fresh copy (cache entry should stay immutable to callers).
 	return cloneTask(t), nil
@@ -484,7 +485,8 @@ func (s *Store) ListTasks(ctx context.Context, f TaskFilter) ([]*Task, error) {
 		SELECT task_id,
 		       COUNT(*),
 		       SUM(CASE WHEN state IN ('queued','running','needs_input') THEN 1 ELSE 0 END),
-		       SUM(CASE WHEN state = 'needs_input' THEN 1 ELSE 0 END)
+		       SUM(CASE WHEN state = 'needs_input' THEN 1 ELSE 0 END),
+		       COUNT(*) FILTER (WHERE state IN ('failed','needs_attention'))
 		FROM attempts WHERE task_id IN (`+placeholders+`) GROUP BY task_id`,
 		idArgs...)
 	if err != nil {
@@ -493,7 +495,8 @@ func (s *Store) ListTasks(ctx context.Context, f TaskFilter) ([]*Task, error) {
 	for cntRows.Next() {
 		var tid string
 		var total, active, ni sql.NullInt64
-		if err := cntRows.Scan(&tid, &total, &active, &ni); err != nil {
+		var unresolved int
+		if err := cntRows.Scan(&tid, &total, &active, &ni, &unresolved); err != nil {
 			cntRows.Close()
 			return nil, err
 		}
@@ -501,6 +504,7 @@ func (s *Store) ListTasks(ctx context.Context, f TaskFilter) ([]*Task, error) {
 			t.AttemptCount = int(total.Int64)
 			t.ActiveAttempts = int(active.Int64)
 			t.NeedsInputAttempts = int(ni.Int64)
+			t.UnresolvedAttempts = unresolved
 		}
 	}
 	cntRows.Close()
@@ -682,25 +686,13 @@ func (s *Store) ListActiveAttempts(ctx context.Context) ([]*Attempt, error) {
 	return out, rows.Err()
 }
 
-// AllAttemptsTerminal returns true if every attempt for task is in terminal state.
-func (s *Store) AllAttemptsTerminal(ctx context.Context, taskID string) (bool, int, error) {
-	rows, err := s.DB.QueryContext(ctx,
-		`SELECT COUNT(*), SUM(CASE WHEN state IN ('completed','failed','cancelled','needs_attention') THEN 1 ELSE 0 END) FROM attempts WHERE task_id=?`, taskID)
-	if err != nil {
-		return false, 0, err
-	}
-	defer rows.Close()
-	if !rows.Next() {
-		return false, 0, nil
-	}
-	var total, term sql.NullInt64
-	if err := rows.Scan(&total, &term); err != nil {
-		return false, 0, err
-	}
-	if total.Int64 == 0 {
-		return false, 0, nil
-	}
-	return total.Int64 == term.Int64, int(total.Int64), nil
+func (s *Store) AttemptsReadyForVerify(ctx context.Context, taskID string) (bool, error) {
+	var ready bool
+	err := s.DB.QueryRowContext(ctx, `
+		SELECT COUNT(*) FILTER (WHERE state='completed') > 0
+		   AND COUNT(*) FILTER (WHERE state NOT IN ('completed','cancelled')) = 0
+		FROM attempts WHERE task_id=?`, taskID).Scan(&ready)
+	return ready, err
 }
 
 // CountActive returns active attempt counts scoped to THIS store.
@@ -754,15 +746,16 @@ func (s *Store) loadTaskTagsDeps(ctx context.Context, t *Task) error {
 	return rows.Err()
 }
 
-func (s *Store) attemptCounts(ctx context.Context, taskID string) (total, active, needsInput int, err error) {
+func (s *Store) attemptCounts(ctx context.Context, taskID string) (total, active, needsInput, unresolved int, err error) {
 	var totalN, activeN, niN sql.NullInt64
 	err = s.DB.QueryRowContext(ctx, `
 		SELECT COUNT(*),
 		       SUM(CASE WHEN state IN ('queued','running','needs_input') THEN 1 ELSE 0 END),
-		       SUM(CASE WHEN state = 'needs_input' THEN 1 ELSE 0 END)
+		       SUM(CASE WHEN state = 'needs_input' THEN 1 ELSE 0 END),
+		       COUNT(*) FILTER (WHERE state IN ('failed','needs_attention'))
 		FROM attempts WHERE task_id=?`,
 		taskID,
-	).Scan(&totalN, &activeN, &niN)
+	).Scan(&totalN, &activeN, &niN, &unresolved)
 	if err != nil {
 		return
 	}

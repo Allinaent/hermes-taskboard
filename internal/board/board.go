@@ -64,8 +64,6 @@ func (s *Service) Transition(ctx context.Context, st *store.Store, taskID string
 	return nil
 }
 
-// MaybeAdvanceAfterAttempt bumps a task from Execute → Verify when
-// every attempt has reached a terminal state.
 func (s *Service) MaybeAdvanceAfterAttempt(ctx context.Context, st *store.Store, taskID string) error {
 	t, err := st.GetTask(ctx, taskID)
 	if err != nil {
@@ -74,14 +72,11 @@ func (s *Service) MaybeAdvanceAfterAttempt(ctx context.Context, st *store.Store,
 	if t.Status != store.StatusExecute {
 		return nil
 	}
-	done, total, err := st.AllAttemptsTerminal(ctx, taskID)
+	ready, err := st.AttemptsReadyForVerify(ctx, taskID)
 	if err != nil {
 		return err
 	}
-	if total == 0 {
-		return nil
-	}
-	if done {
+	if ready {
 		return s.Transition(ctx, st, taskID, store.StatusVerify, KindAuto, "all_attempts_terminal")
 	}
 	return nil
