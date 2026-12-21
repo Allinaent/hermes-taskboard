@@ -213,7 +213,8 @@ func (c *Client) ModelCatalog(ctx context.Context) ([]Model, error) {
 			if id == "" || p == "" || seen[p+"\x00"+id] {
 				continue
 			}
-			base = append(base, Model{ID: p + "::" + id, Root: id, Provider: p})
+			aliasProvider := strings.TrimPrefix(p, "custom:")
+			base = append(base, Model{ID: aliasProvider + "::" + id, Root: id, Provider: p})
 			seen[p+"\x00"+id] = true
 		}
 	}
