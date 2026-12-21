@@ -36,3 +36,28 @@ func TestCreateResponseSendsReasoningEffortAsModelOptions(t *testing.T) {
 		t.Fatalf("reasoning options: %#v", opts)
 	}
 }
+
+func TestCreateResponseSplitsQualifiedProviderModel(t *testing.T) {
+	var got map[string]any
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		defer r.Body.Close()
+		body, _ := io.ReadAll(r.Body)
+		_ = json.Unmarshal(body, &got)
+		w.Header().Set("Content-Type", "text/event-stream")
+		_, _ = w.Write([]byte("data: [DONE]\n\n"))
+	}))
+	defer srv.Close()
+	c := NewClient("test", srv.URL, "")
+	result, err := c.CreateResponse(context.Background(), ResponseRequest{
+		Model: "ding-gpt::gpt-6.3-astra", Input: "hi", Stream: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.RawStream != nil {
+		result.RawStream.Close()
+	}
+	if got["model"] != "gpt-6.3-astra" || got["provider"] != "ding-gpt" {
+		t.Fatalf("qualified target was not split: %#v", got)
+	}
+}

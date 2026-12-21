@@ -714,6 +714,7 @@ func (r *Runner) runOnce(ctx context.Context, username, attemptID, input string,
 	req := hermes.ResponseRequest{
 		Conversation: att.ID,
 		Model:        att.Model,
+		Provider:     modelProvider(att.Model),
 		ReasoningEffort: func() string {
 			task, _ := st.GetTask(ctx, att.TaskID)
 			if task != nil {
@@ -1176,6 +1177,14 @@ func (r *Runner) allUsernames() []string {
 }
 
 // ------- helpers -------
+
+func modelProvider(model string) string {
+	provider, _, ok := strings.Cut(strings.TrimSpace(model), "::")
+	if !ok {
+		return ""
+	}
+	return strings.TrimSpace(provider)
+}
 
 type ConcurrencyErr struct{ Level string }
 

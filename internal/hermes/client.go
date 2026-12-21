@@ -33,6 +33,7 @@ type ResponseRequest struct {
 	PreviousResponseID  string
 	ConversationHistory []map[string]any
 	Model               string
+	Provider            string
 	ReasoningEffort     string
 	WorkDir             string
 	Input               any
@@ -68,6 +69,20 @@ type Model struct {
 	Provider     string         `json:"provider,omitempty"`
 	ProviderName string         `json:"provider_name,omitempty"`
 	Raw          map[string]any `json:"-"`
+}
+
+// qualifiedModelTarget turns Taskboard's persisted provider-qualified picker
+// value into the two fields Hermes uses for route selection.
+func qualifiedModelTarget(model, provider string) (string, string) {
+	model = strings.TrimSpace(model)
+	provider = strings.TrimSpace(provider)
+	if provider == "" {
+		if p, raw, ok := strings.Cut(model, "::"); ok && strings.TrimSpace(p) != "" && strings.TrimSpace(raw) != "" {
+			provider, model = strings.TrimSpace(p), strings.TrimSpace(raw)
+		}
+	}
+	provider = strings.TrimPrefix(provider, "custom:")
+	return model, provider
 }
 
 // Client talks to one Hermes API server.
@@ -228,10 +243,14 @@ func (c *Client) ModelCatalog(ctx context.Context) ([]Model, error) {
 // CreateResponse posts to /v1/responses. If Stream=true, the response body is a
 // text/event-stream and returned via RawStream for the caller to consume.
 func (c *Client) CreateResponse(ctx context.Context, req ResponseRequest) (*ResponseCreateResult, error) {
+	model, provider := qualifiedModelTarget(req.Model, req.Provider)
 	body := map[string]any{
-		"model":  req.Model,
+		"model":  model,
 		"input":  req.Input,
 		"stream": req.Stream,
+	}
+	if provider != "" {
+		body["provider"] = provider
 	}
 	if effort := strings.TrimSpace(req.ReasoningEffort); effort != "" {
 		body["model_options"] = map[string]any{"reasoning": map[string]any{"effort": effort}}
