@@ -10,6 +10,7 @@ import (
 
 	"github.com/ahkimkoo/hermes-taskboard/internal/auth"
 	"github.com/ahkimkoo/hermes-taskboard/internal/hermes"
+	"github.com/ahkimkoo/hermes-taskboard/internal/userdir"
 )
 
 func TestServerAPIStoresBackendModelAndLoadBalanceWeight(t *testing.T) {
@@ -93,5 +94,50 @@ func TestServerAPIListsAllAdvertisedModels(t *testing.T) {
 	}
 	if len(catalog.Models) != 2 || catalog.Models[1].ID != "astra-63" {
 		t.Fatalf("unexpected model catalog: %#v", catalog.Models)
+	}
+}
+
+func TestServerAPIListsAuthenticatedHermesProviders(t *testing.T) {
+	h := newTestServer(t)
+	gateway := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/v1/models":
+			_, _ = w.Write([]byte(`{"data":[{"id":"gpt-5.6-sol","root":"gpt-5.6-sol"}]}`))
+		case "/api/model/options":
+			_, _ = w.Write([]byte(`{"providers":[{"slug":"custom:ding-gpt","name":"ding-gpt","authenticated":true,"models":["gpt-5.6-sol","gpt-6.3-astra"]},{"slug":"openrouter","name":"OpenRouter","authenticated":false,"models":["should-not-appear"]}]}`))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer gateway.Close()
+	h.srv.Pool.Reload([]hermes.PoolEntry{{ID: "provider-srv", BaseURL: gateway.URL}})
+	admin, ok := h.users.Get(h.admin.Username)
+	if !ok {
+		t.Fatal("admin user missing")
+	}
+	admin.HermesServers = []userdir.HermesServer{{ID: "provider-srv", BaseURL: gateway.URL, Model: "gpt-5.6-sol", MaxConcurrent: 10}}
+	if err := h.users.Save(admin); err != nil {
+		t.Fatal(err)
+	}
+	req := httptest.NewRequest(http.MethodGet, "/api/servers/provider-srv/models", nil).WithContext(auth.WithUser(context.Background(), h.admin))
+	w := httptest.NewRecorder()
+	h.srv.Handler().ServeHTTP(w, req)
+	if w.Code != http.StatusOK {
+		t.Fatalf("catalog: %d %s", w.Code, w.Body.String())
+	}
+	var catalog struct {
+		Models []struct {
+			ID           string `json:"id"`
+			Root         string `json:"root"`
+			Provider     string `json:"provider"`
+			ProviderName string `json:"provider_name"`
+		} `json:"models"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &catalog); err != nil {
+		t.Fatal(err)
+	}
+	if len(catalog.Models) != 2 || catalog.Models[0].ID != "ding-gpt::gpt-5.6-sol" || catalog.Models[0].ProviderName != "ding-gpt" || catalog.Models[1].ID != "ding-gpt::gpt-6.3-astra" {
+		t.Fatalf("unexpected authenticated provider catalog: %#v", catalog.Models)
 	}
 }

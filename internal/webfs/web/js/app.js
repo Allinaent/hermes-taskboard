@@ -28,7 +28,7 @@ import { renderMarkdown as markdown, renderMarkdown } from './markdown.js';
 import { TagInput } from './tag-input.js';
 import { DependencyPicker } from './dependency-picker.js';
 import { SchedulePicker } from './schedule-picker.js';
-import { ConversationModel, switchConversation, selectedConversation } from './attempt-routing.js';
+import { ConversationModel, switchConversation, selectedConversation, groupModelChoices } from './attempt-routing.js';
 
 registerPWA();
 
@@ -314,6 +314,7 @@ const NewTaskModal = {
       const server = this.$root.state.servers.find(s => s.id === this.form.preferred_server);
       return server?.models || [];
     },
+    modelGroups() { return groupModelChoices(this.selectedModelOptions); },
   },
   template: `
     <div class="modal-overlay" :class="{ fullscreen: fullscreen }">
@@ -373,7 +374,7 @@ const NewTaskModal = {
             <label>{{ $t('field.model') }} <span class="optional">({{ $t('field.optional') }})</span></label>
             <select v-model="form.preferred_model" :disabled="!form.preferred_server">
               <option value="">{{ $t('field.model_default') }}</option>
-              <option v-for="m in selectedModelOptions" :key="m.id" :value="m.id">{{ m.provider ? m.provider + ' · ' + (m.root || m.id) : (m.root || m.id) }}</option>
+              <optgroup v-for="group in modelGroups" :key="group.id" :label="group.label"><option v-for="m in group.options" :key="m.id" :value="m.id">{{ m.label }}</option></optgroup>
             </select>
           </div>
           <div class="form-row">
@@ -757,6 +758,7 @@ const TaskModal = {
       const server = this.$root.state.servers.find(s => s.id === this.form.preferred_server);
       return server?.models || [];
     },
+    modelGroups() { return groupModelChoices(this.selectedModelOptions); },
     isArchive() { return this.task && this.task.status === 'archive'; },
     moveTargets() {
       if (!this.task) return [];
@@ -909,7 +911,7 @@ const TaskModal = {
               <label>{{ $t('field.model') }} <span class="optional">({{ $t('field.optional') }})</span></label>
               <select v-model="form.preferred_model" :disabled="!form.preferred_server">
                 <option value="">{{ $t('field.model_default') }}</option>
-                <option v-for="m in selectedModelOptions" :key="m.id" :value="m.id">{{ m.provider ? m.provider + ' · ' + (m.root || m.id) : (m.root || m.id) }}</option>
+                <optgroup v-for="group in modelGroups" :key="group.id" :label="group.label"><option v-for="m in group.options" :key="m.id" :value="m.id">{{ m.label }}</option></optgroup>
               </select>
             </div>
             <div class="form-row">
@@ -2110,6 +2112,7 @@ const ChatWorkspace = {
       const server = this.$root.state.servers.find(s => s.id === this.form.preferred_server);
       return server?.models || [];
     },
+    modelGroups() { return groupModelChoices(this.selectedModelOptions); },
     canStartFirst() { return !!this.task; },
     isArchive() { return this.task && this.task.status === 'archive'; },
     moveTargets() {
@@ -2150,7 +2153,7 @@ const ChatWorkspace = {
                 <div class="form-row" style="flex:1"><label>{{ $t('field.trigger') }}</label><select v-model="form.trigger_mode"><option value="auto">{{ $t('field.trigger.auto') }}</option><option value="manual">{{ $t('field.trigger.manual') }}</option></select></div>
               </div>
               <div class="form-row"><label>{{ $t('field.server') }}</label><select v-model="form.preferred_server"><option value="">{{ $t('field.auto_load_balance') }}</option><option v-for="s in $root.state.servers" :key="s.id" :value="s.id">{{ s.name || s.id }} · {{ s.model || s.profile || 'hermes-agent' }}</option></select></div>
-              <div class="form-row"><label>{{ $t('field.model') }}</label><select v-model="form.preferred_model" :disabled="!form.preferred_server"><option value="">{{ $t('field.model_default') }}</option><option v-for="m in selectedModelOptions" :key="m.id" :value="m.id">{{ m.provider ? m.provider + ' · ' + (m.root || m.id) : (m.root || m.id) }}</option></select></div>
+              <div class="form-row"><label>{{ $t('field.model') }}</label><select v-model="form.preferred_model" :disabled="!form.preferred_server"><option value="">{{ $t('field.model_default') }}</option><optgroup v-for="group in modelGroups" :key="group.id" :label="group.label"><option v-for="m in group.options" :key="m.id" :value="m.id">{{ m.label }}</option></optgroup></select></div>
               <div class="form-row"><label>{{ $t('field.tags') }}</label><tag-input v-model="form.tags" :placeholder="$t('placeholder.tags')"></tag-input></div>
               <div class="form-row"><label>{{ $t('field.dependencies') }}</label><dependency-picker v-model="form.dependencies" :candidates="depCandidates"></dependency-picker></div>
               <div class="edit-actions">

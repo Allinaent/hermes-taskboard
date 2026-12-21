@@ -62,11 +62,12 @@ type HealthStatus struct {
 }
 
 type Model struct {
-	ID       string         `json:"id"`
-	Root     string         `json:"root,omitempty"` // resolved model; ID is the routable alias
-	Object   string         `json:"object,omitempty"`
-	Provider string         `json:"provider,omitempty"`
-	Raw      map[string]any `json:"-"`
+	ID           string         `json:"id"`
+	Root         string         `json:"root,omitempty"` // resolved model; ID is the routable alias
+	Object       string         `json:"object,omitempty"`
+	Provider     string         `json:"provider,omitempty"`
+	ProviderName string         `json:"provider_name,omitempty"`
+	Raw          map[string]any `json:"-"`
 }
 
 // Client talks to one Hermes API server.
@@ -178,11 +179,7 @@ func (c *Client) ModelCatalog(ctx context.Context) ([]Model, error) {
 	if err != nil {
 		return nil, err
 	}
-	seen := make(map[string]bool, len(base))
-	for _, m := range base {
-		seen[m.Provider+"\x00"+m.ID] = true
-	}
-	req, err := c.newReq(ctx, "GET", "/api/model/options", nil)
+	req, err := c.newReq(ctx, "GET", "/api/model/options?include_unconfigured=false", nil)
 	if err != nil {
 		return base, nil
 	}
@@ -196,14 +193,21 @@ func (c *Client) ModelCatalog(ctx context.Context) ([]Model, error) {
 	}
 	var payload struct {
 		Providers []struct {
-			Slug   string   `json:"slug"`
-			Models []string `json:"models"`
+			Slug          string   `json:"slug"`
+			Name          string   `json:"name"`
+			Authenticated bool     `json:"authenticated"`
+			Models        []string `json:"models"`
 		} `json:"providers"`
 	}
 	if err := json.NewDecoder(resp.Body).Decode(&payload); err != nil {
 		return base, nil
 	}
+	catalog := make([]Model, 0)
+	seen := make(map[string]bool)
 	for _, provider := range payload.Providers {
+		if !provider.Authenticated {
+			continue
+		}
 		for _, id := range provider.Models {
 			id = strings.TrimSpace(id)
 			p := strings.TrimSpace(provider.Slug)
@@ -211,9 +215,12 @@ func (c *Client) ModelCatalog(ctx context.Context) ([]Model, error) {
 				continue
 			}
 			aliasProvider := strings.TrimPrefix(p, "custom:")
-			base = append(base, Model{ID: aliasProvider + "::" + id, Root: id, Provider: p})
+			catalog = append(catalog, Model{ID: aliasProvider + "::" + id, Root: id, Provider: p, ProviderName: strings.TrimSpace(provider.Name)})
 			seen[p+"\x00"+id] = true
 		}
+	}
+	if len(catalog) > 0 {
+		return catalog, nil
 	}
 	return base, nil
 }

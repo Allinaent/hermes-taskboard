@@ -27,9 +27,23 @@ export function modelChoices(models = []) {
   const choices = new Map();
   for (const model of models) {
     if (!model?.id || choices.has(model.id)) continue;
-    choices.set(model.id, { id: model.id, label: model.root || model.id });
+    const provider = model.provider_name || model.provider || '';
+    const providerLabel = provider.replace(/^custom:/, '');
+    const choice = { id: model.id, label: providerLabel ? providerLabel + ' · ' + (model.root || model.id) : (model.root || model.id) };
+    if (providerLabel) choice.provider = providerLabel;
+    choices.set(model.id, choice);
   }
   return [...choices.values()];
+}
+
+export function groupModelChoices(models = []) {
+  const groups = new Map();
+  for (const choice of modelChoices(models)) {
+    const key = choice.provider || 'hermes';
+    if (!groups.has(key)) groups.set(key, { id: key, label: key === 'hermes' ? 'Hermes' : key, options: [] });
+    groups.get(key).options.push(choice);
+  }
+  return [...groups.values()];
 }
 
 export async function switchConversation(api, id, serverID, model) {
