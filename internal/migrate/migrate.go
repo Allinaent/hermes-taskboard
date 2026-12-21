@@ -36,14 +36,14 @@ const (
 // MigrateLegacy is a no-op unless the legacy layout is detected
 // (data/db/taskboard.db or hermes_servers in data/config.yaml). On
 // detection it:
-//   1. Builds data/admin/ with a fresh config.yaml containing the legacy
-//      hermes_servers and a freshly-hashed default password.
-//   2. Copies tasks/deps/task_tags/attempts/task_schedules rows from
-//      the central DB into data/admin/db/taskboard.db.
-//   3. Moves data/task/ → data/admin/task/.
-//   4. Moves data/attempt/ → data/admin/attempt/.
-//   5. Archives data/db/ (the legacy central DB) to data/_migrated-YYYYMMDD/db/.
-//   6. Rewrites data/config.yaml stripping hermes_servers.
+//  1. Builds data/admin/ with a fresh config.yaml containing the legacy
+//     hermes_servers and a freshly-hashed default password.
+//  2. Copies tasks/deps/task_tags/attempts/task_schedules rows from
+//     the central DB into data/admin/db/taskboard.db.
+//  3. Moves data/task/ → data/admin/task/.
+//  4. Moves data/attempt/ → data/admin/attempt/.
+//  5. Archives data/db/ (the legacy central DB) to data/_migrated-YYYYMMDD/db/.
+//  6. Rewrites data/config.yaml stripping hermes_servers.
 //
 // Safe to call on every boot — bails out silently when the data dir
 // already looks like the new layout.
@@ -238,8 +238,8 @@ type legacyFile struct {
 		Username     string `yaml:"username"`
 		PasswordHash string `yaml:"password_hash"`
 	} `yaml:"auth"`
-	HermesServers []legacyServer          `yaml:"hermes_servers"`
-	Preferences   *userdir.Preferences    `yaml:"preferences,omitempty"`
+	HermesServers []legacyServer       `yaml:"hermes_servers"`
+	Preferences   *userdir.Preferences `yaml:"preferences,omitempty"`
 }
 
 type legacyServer struct {
@@ -336,8 +336,8 @@ func buildAdminConfigFromLegacy(legacyPath string, secret []byte) (*userdir.User
 // and returns userdir.Tag rows ready to merge into admin's per-user
 // config. Schema varies by vintage:
 //
-//   Pre-v0.3.0:  name, color, system_prompt
-//   v0.3.0-era:  name, color, system_prompt, owner_id, shared
+//	Pre-v0.3.0:  name, color, system_prompt
+//	v0.3.0-era:  name, color, system_prompt, owner_id, shared
 //
 // We probe PRAGMA table_info first so we can select the right column
 // set — an ALTER TABLE ADD COLUMN path that landed mid-cycle shouldn't
@@ -464,7 +464,7 @@ func copyTaskRows(srcPath, dstPath string, logger *slog.Logger) error {
 	CREATE TABLE IF NOT EXISTS tasks (
 	  id TEXT PRIMARY KEY, title TEXT NOT NULL, status TEXT NOT NULL,
 	  priority INTEGER NOT NULL, trigger_mode TEXT NOT NULL,
-	  preferred_server TEXT,
+	  preferred_server TEXT, preferred_model TEXT,
 	  created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL,
 	  description_excerpt TEXT, position INTEGER NOT NULL DEFAULT 0
 	);
@@ -493,9 +493,8 @@ func copyTaskRows(srcPath, dstPath string, logger *slog.Logger) error {
 		return err
 	}
 
-	// Tasks — read the legacy 11-column shape (with preferred_model)
-	// and drop that column on insert. Pre-v0.3.17 DBs always had it.
-	if err := copyTaskRowsDroppingPreferredModel(ctx, src, dst); err != nil {
+	// Tasks preserve the model selection when migrating the legacy layout.
+	if err := copyTaskRowsWithPreferredModel(ctx, src, dst); err != nil {
 		logger.Warn("copy tasks", "err", err)
 	}
 	if err := copyRows(ctx, src, dst,
@@ -522,6 +521,20 @@ func copyTaskRows(srcPath, dstPath string, logger *slog.Logger) error {
 		`INSERT OR IGNORE INTO task_schedules(id,task_id,kind,spec,note,enabled,last_run_at,next_run_at) VALUES(?,?,?,?,?,?,?,?)`,
 		8)
 	return nil
+}
+
+func copyTaskRowsWithPreferredModel(ctx context.Context, src, dst *sql.DB) error {
+	err := copyRows(ctx, src, dst,
+		`SELECT id,title,status,priority,trigger_mode,preferred_server,preferred_model,created_at,updated_at,description_excerpt,position FROM tasks`,
+		`INSERT OR IGNORE INTO tasks(id,title,status,priority,trigger_mode,preferred_server,preferred_model,created_at,updated_at,description_excerpt,position) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)`,
+		12)
+	if err == nil {
+		return nil
+	}
+	return copyRows(ctx, src, dst,
+		`SELECT id,title,status,priority,trigger_mode,preferred_server,created_at,updated_at,description_excerpt,position FROM tasks`,
+		`INSERT OR IGNORE INTO tasks(id,title,status,priority,trigger_mode,preferred_server,preferred_model,created_at,updated_at,description_excerpt,position) VALUES(?,?,?,?,?,?,NULL,?,?,?,?)`,
+		10)
 }
 
 // copyTaskRowsDroppingPreferredModel copies legacy task rows into the

@@ -22,6 +22,7 @@ CREATE TABLE IF NOT EXISTS tasks (
   priority            INTEGER NOT NULL,
   trigger_mode        TEXT NOT NULL,
   preferred_server    TEXT,
+  preferred_model     TEXT,
   created_at          INTEGER NOT NULL,
   updated_at          INTEGER NOT NULL,
   description_excerpt TEXT,
@@ -84,6 +85,15 @@ func Open(path string) (*sql.DB, error) {
 // migrate applies idempotent ALTERs for column additions on pre-existing DBs.
 // SQLite lacks IF NOT EXISTS on ADD COLUMN, so we inspect PRAGMA first.
 func migrate(ctx context.Context, db *sql.DB) error {
+	hasPreferredModel, err := columnExists(ctx, db, "tasks", "preferred_model")
+	if err != nil {
+		return err
+	}
+	if !hasPreferredModel {
+		if _, err := db.ExecContext(ctx, `ALTER TABLE tasks ADD COLUMN preferred_model TEXT`); err != nil {
+			return fmt.Errorf("add tasks.preferred_model: %w", err)
+		}
+	}
 	hasReasoning, err := columnExists(ctx, db, "tasks", "reasoning_effort")
 	if err != nil {
 		return err
@@ -140,19 +150,6 @@ func migrate(ctx context.Context, db *sql.DB) error {
 	}
 	if err := migrateIntervalSchedules(ctx, db); err != nil {
 		return err
-	}
-	// v0.3.17: tasks.preferred_model was only meaningful when a server
-	// could advertise multiple profiles. Per the Hermes docs each API
-	// server is tied to one profile, so the column is pure dead
-	// weight — drop it on pre-existing DBs.
-	hasPrefMdl, err := columnExists(ctx, db, "tasks", "preferred_model")
-	if err != nil {
-		return err
-	}
-	if hasPrefMdl {
-		if _, err := db.ExecContext(ctx, `ALTER TABLE tasks DROP COLUMN preferred_model`); err != nil {
-			return fmt.Errorf("drop tasks.preferred_model: %w", err)
-		}
 	}
 	return nil
 }

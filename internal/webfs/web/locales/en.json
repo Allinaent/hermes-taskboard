@@ -75,6 +75,8 @@
   "field.default": "(default)",
   "field.auto_load_balance": "Automatic load balancing",
   "field.reasoning_effort": "Reasoning effort",
+  "field.model": "Hermes model",
+  "field.model_default": "Backend default",
   "field.reasoning_default": "Use backend default",
   "field.username": "Username",
   "field.password": "Password",

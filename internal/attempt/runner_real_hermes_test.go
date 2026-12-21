@@ -7,8 +7,8 @@
 //
 // Run with:
 //
-//   go test -tags integration_real_hermes -count=1 -v \
-//       -run TestRealHermes ./internal/attempt/...
+//	go test -tags integration_real_hermes -count=1 -v \
+//	    -run TestRealHermes ./internal/attempt/...
 //
 // Required assumptions:
 //   - Hermes gateway is listening at 127.0.0.1:8642 (Authorization: Bearer …).

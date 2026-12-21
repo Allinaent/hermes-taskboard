@@ -48,7 +48,8 @@ type fakeHermes struct {
 	// createdSent fires after each response.created has been flushed, so
 	// tests can deterministically wait for the client to have processed
 	// that event before cancelling.
-	createdSent chan string
+	createdSent  chan string
+	handleModels bool
 }
 
 func newFakeHermes() *fakeHermes {
@@ -104,6 +105,15 @@ func (f *fakeHermes) markCompleted(id string) {
 }
 
 func (f *fakeHermes) handle(w http.ResponseWriter, r *http.Request) {
+	if r.URL.Path == "/v1/models" {
+		w.Header().Set("Content-Type", "application/json")
+		if !f.handleModels {
+			fmt.Fprint(w, `{"data":[{"id":"gpt-5.6-sol"}]}`)
+			return
+		}
+		fmt.Fprint(w, `{"data":[{"id":"gpt-5.6-sol"},{"id":"gpt-6.3-astra"}]}`)
+		return
+	}
 	if r.URL.Path == "/health/detailed" {
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = w.Write([]byte(`{"status":"ok"}`))

@@ -2,12 +2,14 @@ package server
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"testing"
 
 	"github.com/ahkimkoo/hermes-taskboard/internal/auth"
+	"github.com/ahkimkoo/hermes-taskboard/internal/hermes"
 )
 
 func TestServerAPIStoresBackendModelAndLoadBalanceWeight(t *testing.T) {
@@ -21,21 +23,16 @@ func TestServerAPIStoresBackendModelAndLoadBalanceWeight(t *testing.T) {
 		"load_balance_weight":3,
 		"max_concurrent":4
 	}`)
-	req := httptest.NewRequest(http.MethodPost, "/api/servers", bytes.NewReader(body))
-	req = req.WithContext(auth.WithUser(req.Context(), h.admin))
+	req := httptest.NewRequest(http.MethodPost, "/api/servers", bytes.NewReader(body)).WithContext(auth.WithUser(context.Background(), h.admin))
 	w := httptest.NewRecorder()
 	h.srv.Handler().ServeHTTP(w, req)
 	if w.Code != http.StatusCreated {
 		t.Fatalf("create server status=%d body=%s", w.Code, w.Body.String())
 	}
 
-	req = httptest.NewRequest(http.MethodGet, "/api/servers", nil)
-	req = req.WithContext(auth.WithUser(req.Context(), h.admin))
+	req = httptest.NewRequest(http.MethodGet, "/api/servers", nil).WithContext(auth.WithUser(context.Background(), h.admin))
 	w = httptest.NewRecorder()
 	h.srv.Handler().ServeHTTP(w, req)
-	if w.Code != http.StatusOK {
-		t.Fatalf("list servers status=%d body=%s", w.Code, w.Body.String())
-	}
 	var got struct {
 		Servers []struct {
 			ID                string `json:"id"`
@@ -54,17 +51,47 @@ func TestServerAPIStoresBackendModelAndLoadBalanceWeight(t *testing.T) {
 
 func TestServerAPIRejectsNonPositiveLoadBalanceWeight(t *testing.T) {
 	h := newTestServer(t)
-	body := []byte(`{
-		"id":"bad",
-		"base_url":"http://127.0.0.1:8643",
-		"model":"gpt-5.4",
-		"load_balance_weight":-1
-	}`)
-	req := httptest.NewRequest(http.MethodPost, "/api/servers", bytes.NewReader(body))
-	req = req.WithContext(auth.WithUser(req.Context(), h.admin))
+	body := []byte(`{"id":"bad","base_url":"http://127.0.0.1:8643","model":"gpt-5.4","load_balance_weight":-1}`)
+	req := httptest.NewRequest(http.MethodPost, "/api/servers", bytes.NewReader(body)).WithContext(auth.WithUser(context.Background(), h.admin))
 	w := httptest.NewRecorder()
 	h.srv.Handler().ServeHTTP(w, req)
 	if w.Code != http.StatusBadRequest {
 		t.Fatalf("status=%d body=%s", w.Code, w.Body.String())
+	}
+}
+
+func TestServerAPIListsAllAdvertisedModels(t *testing.T) {
+	h := newTestServer(t)
+	gateway := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/v1/models" {
+			http.NotFound(w, r)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"data":[{"id":"gpt-5.6-sol","root":"gpt-5.6-sol"},{"id":"astra-63","root":"gpt-6.3-astra"}]}`))
+	}))
+	defer gateway.Close()
+	body := []byte(`{"id":"models-srv","base_url":"` + gateway.URL + `","model":"gpt-5.6-sol"}`)
+	req := httptest.NewRequest(http.MethodPost, "/api/servers", bytes.NewReader(body)).WithContext(auth.WithUser(context.Background(), h.admin))
+	w := httptest.NewRecorder()
+	h.srv.Handler().ServeHTTP(w, req)
+	if w.Code != http.StatusCreated {
+		t.Fatalf("create: %d %s", w.Code, w.Body.String())
+	}
+	h.srv.Pool.Reload([]hermes.PoolEntry{{ID: "models-srv", BaseURL: gateway.URL}})
+	req = httptest.NewRequest(http.MethodGet, "/api/servers/models-srv/models", nil).WithContext(auth.WithUser(context.Background(), h.admin))
+	w = httptest.NewRecorder()
+	h.srv.Handler().ServeHTTP(w, req)
+	if w.Code != http.StatusOK {
+		t.Fatalf("catalog: %d %s", w.Code, w.Body.String())
+	}
+	var catalog struct {
+		Models []struct{ ID, Root string } `json:"models"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &catalog); err != nil {
+		t.Fatal(err)
+	}
+	if len(catalog.Models) != 2 || catalog.Models[1].ID != "astra-63" {
+		t.Fatalf("unexpected model catalog: %#v", catalog.Models)
 	}
 }

@@ -57,6 +57,7 @@ type createTaskReq struct {
 	Status          string            `json:"status,omitempty"`
 	TriggerMode     string            `json:"trigger_mode,omitempty"`
 	PreferredServer string            `json:"preferred_server,omitempty"`
+	PreferredModel  string            `json:"preferred_model,omitempty"`
 	ReasoningEffort string            `json:"reasoning_effort,omitempty"`
 	Tags            []string          `json:"tags,omitempty"`
 	Dependencies    []json.RawMessage `json:"dependencies,omitempty"`
@@ -121,6 +122,7 @@ func (s *Server) hCreateTask(w http.ResponseWriter, r *http.Request) {
 		Priority:           priority,
 		TriggerMode:        trig,
 		PreferredServer:    req.PreferredServer,
+		PreferredModel:     req.PreferredModel,
 		ReasoningEffort:    req.ReasoningEffort,
 		Tags:               req.Tags,
 		Dependencies:       normalizeDeps(req.Dependencies),
@@ -209,6 +211,7 @@ type patchTaskReq struct {
 	Priority        *int               `json:"priority,omitempty"`
 	TriggerMode     *string            `json:"trigger_mode,omitempty"`
 	PreferredServer *string            `json:"preferred_server,omitempty"`
+	PreferredModel  *string            `json:"preferred_model,omitempty"`
 	ReasoningEffort *string            `json:"reasoning_effort,omitempty"`
 	Tags            *[]string          `json:"tags,omitempty"`
 	Dependencies    *[]json.RawMessage `json:"dependencies,omitempty"`
@@ -240,6 +243,9 @@ func (s *Server) hPatchTask(w http.ResponseWriter, r *http.Request, id string) {
 	}
 	if req.PreferredServer != nil {
 		t.PreferredServer = *req.PreferredServer
+	}
+	if req.PreferredModel != nil {
+		t.PreferredModel = *req.PreferredModel
 	}
 	if req.ReasoningEffort != nil {
 		t.ReasoningEffort = *req.ReasoningEffort
@@ -349,6 +355,7 @@ func (s *Server) hTransition(w http.ResponseWriter, r *http.Request, id string) 
 
 type startAttemptReq struct {
 	ServerID string `json:"server_id,omitempty"`
+	Model    string `json:"model,omitempty"`
 }
 
 func (s *Server) hListTaskAttempts(w http.ResponseWriter, r *http.Request, id string) {
@@ -381,7 +388,7 @@ func (s *Server) hStartAttempt(w http.ResponseWriter, r *http.Request, id string
 	}
 	var req startAttemptReq
 	_ = json.NewDecoder(r.Body).Decode(&req)
-	att, err := s.Runner.Start(r.Context(), username, id, req.ServerID)
+	att, err := s.Runner.StartWithModel(r.Context(), username, id, req.ServerID, req.Model)
 	if err != nil {
 		if ce, ok := err.(*attempt.ConcurrencyErr); ok {
 			writeJSON(w, 409, map[string]any{"code": "concurrency_limit", "level": ce.Level})

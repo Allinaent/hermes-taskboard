@@ -271,7 +271,11 @@ func (r *Runner) resumeAttempt(username, attemptID, serverID, runID string) erro
 // fully determines which Hermes profile the run targets (each API
 // server is tied to exactly one profile per Hermes docs).
 func (r *Runner) Start(ctx context.Context, username, taskID, serverID string) (*store.Attempt, error) {
-	return r.start(ctx, username, taskID, serverID)
+	return r.start(ctx, username, taskID, serverID, "")
+}
+
+func (r *Runner) StartWithModel(ctx context.Context, username, taskID, serverID, model string) (*store.Attempt, error) {
+	return r.start(ctx, username, taskID, serverID, model)
 }
 
 // SwitchAttemptTarget changes only the selected conversation. Model routes
@@ -361,7 +365,7 @@ func (r *Runner) SwitchAttemptTarget(ctx context.Context, username, attemptID, s
 	return nil
 }
 
-func (r *Runner) start(ctx context.Context, username, taskID, serverID string) (*store.Attempt, error) {
+func (r *Runner) start(ctx context.Context, username, taskID, serverID, requestedModel string) (*store.Attempt, error) {
 	r.startMu.Lock()
 	defer r.startMu.Unlock()
 
@@ -372,6 +376,9 @@ func (r *Runner) start(ctx context.Context, username, taskID, serverID string) (
 	task, err := st.GetTask(ctx, taskID)
 	if err != nil {
 		return nil, err
+	}
+	if requestedModel = strings.TrimSpace(requestedModel); requestedModel != "" {
+		task.PreferredModel = requestedModel
 	}
 	cfg := r.Cfg.Snapshot()
 	sv, effModel, err := r.resolveDispatchTarget(ctx, username, task, serverID)
@@ -1054,7 +1061,8 @@ func (r *Runner) resolveDispatchTarget(ctx context.Context, username string, tas
 		if !found || !usable {
 			return nil, "", fmt.Errorf("hermes server %q not configured", explicit)
 		}
-		return &selected, serverModel(selected), nil
+		model, err := r.selectedModel(ctx, selected, task.PreferredModel)
+		return &selected, model, err
 	}
 
 	views := r.Users.VisibleServers(username)
@@ -1093,7 +1101,29 @@ func (r *Runner) resolveDispatchTarget(ctx context.Context, username string, tas
 		return nil, "", Concurrency("server")
 	}
 	sv := byID[key]
-	return &sv, serverModel(sv), nil
+	model, err := r.selectedModel(ctx, sv, task.PreferredModel)
+	return &sv, model, err
+}
+
+func (r *Runner) selectedModel(ctx context.Context, sv userdir.HermesServer, requested string) (string, error) {
+	model := serverModel(sv)
+	if strings.TrimSpace(requested) == "" {
+		return model, nil
+	}
+	client, err := r.Pool.Get(sv.ID)
+	if err != nil {
+		return "", err
+	}
+	checkCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	models, err := client.Models(checkCtx)
+	if err != nil {
+		return "", errors.New("cannot verify backend model list")
+	}
+	if !slices.ContainsFunc(models, func(m hermes.Model) bool { return m.ID == requested }) {
+		return "", fmt.Errorf("model %q is not advertised by %s", requested, sv.ID)
+	}
+	return requested, nil
 }
 
 func serverModel(sv userdir.HermesServer) string {

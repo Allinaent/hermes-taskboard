@@ -20,7 +20,7 @@ function createModal(servers) {
   Object.assign(instance, component.data.call(instance));
   instance.form.title = 'Default backend regression';
   instance.canSave = component.computed.canSave.call(instance);
-  return { instance, requests, save: () => component.methods.save.call(instance) };
+  return { instance, component, requests, save: () => component.methods.save.call(instance) };
 }
 
 const servers = [
@@ -68,4 +68,18 @@ test('new-task form submits the selected reasoning effort', async () => {
   modal.instance.form.reasoning_effort = 'high';
   await modal.save();
   assert.equal(modal.requests[0].body.reasoning_effort, 'high');
+});
+
+test('new-task form can select and persist every advertised model alias', async () => {
+  const modal = createModal([
+    { id: 'default', model: 'gpt-5.6-sol', is_default: true,
+      models: [{ id: 'gpt-5.6-sol', root: 'gpt-5.6-sol' }, { id: 'astra-63', root: 'gpt-6.3-astra' }] },
+  ]);
+  const options = modal.component.computed.selectedModelOptions.call(modal.instance);
+  assert.deepEqual(options.map((m) => m.id), ['gpt-5.6-sol', 'astra-63']);
+  modal.instance.form.preferred_model = 'astra-63';
+  assert.equal(modal.instance.form.preferred_server, 'default');
+  assert.equal(modal.instance.form.preferred_model, 'astra-63');
+  await modal.save();
+  assert.equal(modal.requests[0].body.preferred_model, 'astra-63');
 });

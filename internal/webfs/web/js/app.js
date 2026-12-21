@@ -85,7 +85,14 @@ async function refreshTasks() {
 async function refreshServers() {
   try {
     const { servers } = await api('/api/servers');
-    state.servers = servers || [];
+    state.servers = await Promise.all((servers || []).map(async (server) => {
+      try {
+        const catalog = await api('/api/servers/' + encodeURIComponent(server.id) + '/models');
+        return { ...server, models: catalog.models || [] };
+      } catch {
+        return { ...server, models: [] };
+      }
+    }));
   } catch (e) {}
 }
 
@@ -292,7 +299,7 @@ const NewTaskModal = {
     return {
       form: {
         title: '', description: '', priority: 3, trigger_mode: 'auto',
-        preferred_server: this.$root.state.servers.find(s => s.is_default)?.id ?? '', reasoning_effort: '', tags: [], dependencies: [],
+        preferred_server: this.$root.state.servers.find(s => s.is_default)?.id ?? '', preferred_model: '', reasoning_effort: '', tags: [], dependencies: [],
       },
       // Auto-fullscreen on phones (< 768 px) to mirror TaskModal's
       // behaviour — the small-window mode wastes too much real
@@ -303,6 +310,10 @@ const NewTaskModal = {
   computed: {
     canSave() { return this.form.title.trim().length > 0; },
     depCandidates() { return this.$root.state.tasks; },
+    selectedModelOptions() {
+      const server = this.$root.state.servers.find(s => s.id === this.form.preferred_server);
+      return server?.models || [];
+    },
   },
   template: `
     <div class="modal-overlay" :class="{ fullscreen: fullscreen }">
@@ -359,6 +370,13 @@ const NewTaskModal = {
             </select>
           </div>
           <div class="form-row">
+            <label>{{ $t('field.model') }} <span class="optional">({{ $t('field.optional') }})</span></label>
+            <select v-model="form.preferred_model" :disabled="!form.preferred_server">
+              <option value="">{{ $t('field.model_default') }}</option>
+              <option v-for="m in selectedModelOptions" :key="m.id" :value="m.id">{{ m.root && m.root !== m.id ? m.root + ' · ' + m.id : (m.root || m.id) }}</option>
+            </select>
+          </div>
+          <div class="form-row">
             <label>{{ $t('field.reasoning_effort') }} <span class="optional">({{ $t('field.optional') }})</span></label>
             <select v-model="form.reasoning_effort">
               <option value="">{{ $t('field.reasoning_default') }}</option>
@@ -391,6 +409,7 @@ const NewTaskModal = {
           priority: this.form.priority,
           trigger_mode: this.form.trigger_mode,
           preferred_server: this.form.preferred_server,
+          preferred_model: this.form.preferred_model,
           reasoning_effort: this.form.reasoning_effort,
           status: 'draft', // new tasks land in Draft
           tags: this.form.tags,
@@ -648,7 +667,7 @@ const TaskModal = {
       editing: false,
       form: {
         title: '', description: '', priority: 3, trigger_mode: 'auto',
-        preferred_server: '', reasoning_effort: '',
+        preferred_server: '', preferred_model: '', reasoning_effort: '',
         tags: [], dependencies: [],
       },
       attempts: [],
@@ -733,6 +752,10 @@ const TaskModal = {
       const s = this.$root.state.servers.find((x) => x.id === id);
       if (!s) return '';
       return s.model || s.profile || 'hermes-agent';
+    },
+    selectedModelOptions() {
+      const server = this.$root.state.servers.find(s => s.id === this.form.preferred_server);
+      return server?.models || [];
     },
     isArchive() { return this.task && this.task.status === 'archive'; },
     moveTargets() {
@@ -880,6 +903,13 @@ const TaskModal = {
                 <option v-for="s in $root.state.servers" :key="s.id" :value="s.id">
                   {{ s.name || s.id }} · {{ s.model || s.profile || 'hermes-agent' }}
                 </option>
+              </select>
+            </div>
+            <div class="form-row">
+              <label>{{ $t('field.model') }} <span class="optional">({{ $t('field.optional') }})</span></label>
+              <select v-model="form.preferred_model" :disabled="!form.preferred_server">
+                <option value="">{{ $t('field.model_default') }}</option>
+                <option v-for="m in selectedModelOptions" :key="m.id" :value="m.id">{{ m.root && m.root !== m.id ? m.root + ' · ' + m.id : (m.root || m.id) }}</option>
               </select>
             </div>
             <div class="form-row">
@@ -1131,6 +1161,7 @@ const TaskModal = {
             priority: r.task.priority,
             trigger_mode: r.task.trigger_mode,
             preferred_server: r.task.preferred_server || '',
+            preferred_model: r.task.preferred_model || '',
             reasoning_effort: r.task.reasoning_effort || '',
             tags: [...(r.task.tags || [])],
             dependencies: deps,
@@ -1190,6 +1221,7 @@ const TaskModal = {
           priority: this.form.priority,
           trigger_mode: this.form.trigger_mode,
           preferred_server: this.form.preferred_server,
+          preferred_model: this.form.preferred_model,
           reasoning_effort: this.form.reasoning_effort,
           tags: this.form.tags,
           dependencies: this.form.dependencies.filter((d) => d.task_id),
@@ -1261,7 +1293,7 @@ const TaskModal = {
       try {
         const r = await api('/api/tasks/' + this.taskId + '/attempts', {
           method: 'POST',
-          body: { server_id: this.form.preferred_server || '' },
+          body: { server_id: this.form.preferred_server || '', model: this.form.preferred_model || '' },
         });
         if (r.attempt) this.activeAttemptId = r.attempt.id;
         await this.load();
@@ -1289,6 +1321,7 @@ const TaskModal = {
           priority: this.task.priority,
           trigger_mode: this.task.trigger_mode,
           preferred_server: this.task.preferred_server || '',
+          preferred_model: this.task.preferred_model || '',
           tags: [...(this.task.tags || [])],
           status: 'draft',
         };
@@ -2014,7 +2047,7 @@ const ChatWorkspace = {
       editing: false,
       form: {
         title: '', description: '', priority: 3, trigger_mode: 'auto',
-        preferred_server: '', tags: [], dependencies: [],
+        preferred_server: '', preferred_model: '', tags: [], dependencies: [],
       },
       attempts: [],
       activeAttemptId: null,
@@ -2073,6 +2106,10 @@ const ChatWorkspace = {
       const tasks = this.$root.state.tasks || [];
       return this.taskId ? tasks.filter((t) => t.id !== this.taskId) : tasks;
     },
+    selectedModelOptions() {
+      const server = this.$root.state.servers.find(s => s.id === this.form.preferred_server);
+      return server?.models || [];
+    },
     canStartFirst() { return !!this.task; },
     isArchive() { return this.task && this.task.status === 'archive'; },
     moveTargets() {
@@ -2113,6 +2150,7 @@ const ChatWorkspace = {
                 <div class="form-row" style="flex:1"><label>{{ $t('field.trigger') }}</label><select v-model="form.trigger_mode"><option value="auto">{{ $t('field.trigger.auto') }}</option><option value="manual">{{ $t('field.trigger.manual') }}</option></select></div>
               </div>
               <div class="form-row"><label>{{ $t('field.server') }}</label><select v-model="form.preferred_server"><option value="">{{ $t('field.auto_load_balance') }}</option><option v-for="s in $root.state.servers" :key="s.id" :value="s.id">{{ s.name || s.id }} · {{ s.model || s.profile || 'hermes-agent' }}</option></select></div>
+              <div class="form-row"><label>{{ $t('field.model') }}</label><select v-model="form.preferred_model" :disabled="!form.preferred_server"><option value="">{{ $t('field.model_default') }}</option><option v-for="m in selectedModelOptions" :key="m.id" :value="m.id">{{ m.root && m.root !== m.id ? m.root + ' · ' + m.id : (m.root || m.id) }}</option></select></div>
               <div class="form-row"><label>{{ $t('field.tags') }}</label><tag-input v-model="form.tags" :placeholder="$t('placeholder.tags')"></tag-input></div>
               <div class="form-row"><label>{{ $t('field.dependencies') }}</label><dependency-picker v-model="form.dependencies" :candidates="depCandidates"></dependency-picker></div>
               <div class="edit-actions">
@@ -2252,6 +2290,7 @@ const ChatWorkspace = {
             title: r.task.title, description: r.task.description || '',
             priority: r.task.priority, trigger_mode: r.task.trigger_mode,
             preferred_server: r.task.preferred_server || '',
+            preferred_model: r.task.preferred_model || '',
             tags: [...(r.task.tags || [])], dependencies: deps,
           };
         })
@@ -2287,7 +2326,8 @@ const ChatWorkspace = {
         const payload = {
           title: this.form.title, description: this.form.description,
           priority: this.form.priority, trigger_mode: this.form.trigger_mode,
-          preferred_server: this.form.preferred_server, tags: this.form.tags,
+          preferred_server: this.form.preferred_server, preferred_model: this.form.preferred_model,
+          tags: this.form.tags,
           dependencies: this.form.dependencies.filter((d) => d.task_id),
         };
         await api('/api/tasks/' + this.taskId, { method: 'PATCH', body: payload });
