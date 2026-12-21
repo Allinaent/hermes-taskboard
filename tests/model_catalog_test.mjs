@@ -28,9 +28,9 @@ test('provider-qualified aliases remain distinct when providers share a model id
 test('model picker groups authenticated providers like /model', () => {
   assert.deepEqual(groupModelChoices([
     { id: 'gpt-5.6-sol', root: 'gpt-5.6-sol' },
-    { id: 'ding-gpt::gpt-6.3-astra', root: 'gpt-6.3-astra', provider: 'custom:ding-gpt' },
+    { id: 'custom:ding-gpt::gpt-6.3-astra', root: 'gpt-6.3-astra', provider: 'custom:ding-gpt' },
   ]), [
     { id: 'hermes', label: 'Hermes', options: [{ id: 'gpt-5.6-sol', label: 'gpt-5.6-sol' }] },
-    { id: 'ding-gpt', label: 'ding-gpt', options: [{ id: 'ding-gpt::gpt-6.3-astra', label: 'ding-gpt · gpt-6.3-astra', provider: 'ding-gpt' }] },
+    { id: 'ding-gpt', label: 'ding-gpt', options: [{ id: 'custom:ding-gpt::gpt-6.3-astra', label: 'ding-gpt · gpt-6.3-astra', provider: 'ding-gpt' }] },
   ]);
 });

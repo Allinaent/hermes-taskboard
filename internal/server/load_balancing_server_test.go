@@ -137,7 +137,7 @@ func TestServerAPIListsAuthenticatedHermesProviders(t *testing.T) {
 	if err := json.Unmarshal(w.Body.Bytes(), &catalog); err != nil {
 		t.Fatal(err)
 	}
-	if len(catalog.Models) != 2 || catalog.Models[0].ID != "ding-gpt::gpt-5.6-sol" || catalog.Models[0].ProviderName != "ding-gpt" || catalog.Models[1].ID != "ding-gpt::gpt-6.3-astra" {
+	if len(catalog.Models) != 2 || catalog.Models[0].ID != "custom:ding-gpt::gpt-5.6-sol" || catalog.Models[0].ProviderName != "ding-gpt" || catalog.Models[1].ID != "custom:ding-gpt::gpt-6.3-astra" {
 		t.Fatalf("unexpected authenticated provider catalog: %#v", catalog.Models)
 	}
 }
