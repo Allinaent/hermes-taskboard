@@ -76,10 +76,13 @@ type Model struct {
 func qualifiedModelTarget(model, provider string) (string, string) {
 	model = strings.TrimSpace(model)
 	provider = strings.TrimSpace(provider)
-	if provider == "" {
-		if p, raw, ok := strings.Cut(model, "::"); ok && strings.TrimSpace(p) != "" && strings.TrimSpace(raw) != "" {
-			provider, model = strings.TrimSpace(p), strings.TrimSpace(raw)
+	if p, raw, ok := strings.Cut(model, "::"); ok && strings.TrimSpace(p) != "" && strings.TrimSpace(raw) != "" {
+		if provider == "" {
+			provider = strings.TrimSpace(p)
 		}
+		// The provider is sent separately to Hermes. Never send the picker alias
+		// as the model ID, even when the caller already supplied Provider.
+		model = strings.TrimSpace(raw)
 	}
 	provider = strings.TrimPrefix(provider, "custom:")
 	return model, provider
