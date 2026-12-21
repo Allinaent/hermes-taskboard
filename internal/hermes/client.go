@@ -84,7 +84,6 @@ func qualifiedModelTarget(model, provider string) (string, string) {
 		// as the model ID, even when the caller already supplied Provider.
 		model = strings.TrimSpace(raw)
 	}
-	provider = strings.TrimPrefix(provider, "custom:")
 	return model, provider
 }
 

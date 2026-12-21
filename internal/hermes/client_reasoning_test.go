@@ -86,3 +86,10 @@ func TestCreateResponseStripsQualifiedModelWhenProviderAlreadySet(t *testing.T) 
 		t.Fatalf("qualified target with explicit provider was not split: %#v", got)
 	}
 }
+
+func TestQualifiedCustomProviderRemainsCustomQualified(t *testing.T) {
+	model, provider := qualifiedModelTarget("custom:ding-gpt::gpt-6.3-astra", "")
+	if model != "gpt-6.3-astra" || provider != "custom:ding-gpt" {
+		t.Fatalf("target=%q provider=%q", model, provider)
+	}
+}
