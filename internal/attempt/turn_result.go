@@ -20,7 +20,44 @@ type turnResult struct {
 	progress   bool
 	textDone   bool
 	toolActive bool
+	tools      map[string]bool // call_id -> matching output observed, across SSE and stored output
+	deltas     strings.Builder
+	beforeTool int
 	failure    error
+}
+
+// A completed function_call only closes its arguments. The command's result
+// comes separately, possibly after another parallel command has finished.
+func (turn *turnResult) observeTool(item map[string]any) {
+	if item["type"] != "function_call" && item["type"] != "function_call_output" {
+		return
+	}
+	turn.toolActive = true
+	if turn.tools == nil {
+		turn.tools = make(map[string]bool)
+	}
+	id, _ := item["call_id"].(string)
+	if item["type"] == "function_call" {
+		if _, seen := turn.tools[id]; !seen {
+			turn.tools[id] = false
+		}
+	} else if id != "" {
+		turn.tools[id] = true
+	}
+}
+
+func (turn *turnResult) verifyTools() error {
+	for _, answered := range turn.tools {
+		if !answered {
+			return fmt.Errorf("%w: missing tool output", errUnconfirmed)
+		}
+	}
+	// Older gateways can concatenate commentary into output_text.done and
+	// repeat it as an unphased final message when their deadline expires.
+	if turn.beforeTool > 0 && strings.TrimSpace(turn.summary) == strings.TrimSpace(turn.deltas.String()[:turn.beforeTool]) {
+		return fmt.Errorf("%w: only pre-tool progress", errUnconfirmed)
+	}
+	return nil
 }
 
 func finalOutput(response map[string]any) string {
@@ -86,13 +123,18 @@ func (turn *turnResult) observe(data map[string]any) {
 		turn.responseID, _ = response["id"].(string)
 		return
 	case "response.output_text.delta", "response.output_text.done":
+		if kind == "response.output_text.delta" {
+			delta, _ := data["delta"].(string)
+			turn.deltas.WriteString(delta)
+		}
 		turn.progress = turn.progress || data["delta"] != nil || data["text"] != nil
 		turn.textDone = turn.textDone || kind == "response.output_text.done"
 		return
 	case "response.output_item.added", "response.output_item.done":
 		item, _ := data["item"].(map[string]any)
 		if item["type"] == "function_call" || item["type"] == "function_call_output" {
-			turn.toolActive = true
+			turn.observeTool(item)
+			turn.beforeTool = turn.deltas.Len()
 		}
 		turn.progress = true
 		return
@@ -117,6 +159,9 @@ func (turn *turnResult) observe(data map[string]any) {
 	default:
 		return
 	}
+	if turn.failure == nil {
+		turn.failure = turn.verifyTools()
+	}
 	turn.terminal = true
 }
 
@@ -130,6 +175,11 @@ func (turn *turnResult) completeResponse(data, response map[string]any) {
 		return
 	}
 	turn.responseID = id
+	items, _ := response["output"].([]any)
+	for _, raw := range items {
+		item, _ := raw.(map[string]any)
+		turn.observeTool(item)
+	}
 	turn.summary = finalOutput(response)
 	if response["output"] == nil && response["output_text"] == nil {
 		turn.summary, _ = data["output_text"].(string)

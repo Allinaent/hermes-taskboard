@@ -1,5 +1,5 @@
 // Minimal service worker: cache app shell; API / SSE are never cached.
-const CACHE = 'hermes-taskboard-v19';
+const CACHE = 'hermes-taskboard-v20';
 const SHELL = [
   '/',
   '/index.html',

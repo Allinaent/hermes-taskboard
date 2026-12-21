@@ -36,6 +36,11 @@ func TestTurnSettlement(t *testing.T) {
 	const answer = `{"id":"resp_current","status":"completed","output":[{"type":"message","role":"assistant","content":[{"type":"output_text","text":"verified"}]}]}`
 	const progress = `{"type":"response.output_text.delta","delta":"checking"}`
 	const tool = `{"type":"response.output_item.done","item":{"type":"function_call_output","call_id":"cmd","output":"ok"}}`
+	const call = `{"type":"response.output_item.added","item":{"type":"function_call","call_id":"pending","name":"exec_command"}}`
+	const closed = `{"type":"response.output_item.done","item":{"type":"function_call_output","call_id":"pending","output":"ok"}}`
+	const mirror = `{"type":"response.completed","response":{"id":"resp_current","status":"completed","output":[{"type":"message","role":"assistant","content":[{"type":"output_text","text":"checking"}]}]}}`
+	const textDone = `{"type":"response.output_text.done","text":"checking"}`
+	const sep = "\n\ndata: "
 	const done = `{"type":"response.completed","response":` + answer + `}`
 	for _, scenario := range []struct {
 		name     string
@@ -44,6 +49,12 @@ func TestTurnSettlement(t *testing.T) {
 		want     store.AttemptState
 	}{
 		{"final answer", done, "", store.AttemptCompleted},
+		{"unresolved parallel command", call + sep + tool + sep + textDone + sep + done, "", store.AttemptNeedsAttention},
+		{"echo of pre-tool progress", call + sep + closed + sep + textDone + sep + mirror, "", store.AttemptNeedsAttention},
+		{"new text after tools", call + sep + closed + sep + `{"type":"response.output_text.delta","delta":"verified"}` + sep + done, "", store.AttemptCompleted},
+		{"completed from store with pending tool", call, answer, store.AttemptNeedsAttention},
+		{"stored echo of pre-tool progress", call + sep + closed, `{"id":"resp_current","status":"completed","output_text":"checking"}`, store.AttemptNeedsAttention},
+		{"stored result closes streamed call", call, `{"id":"resp_current","status":"completed","output":[{"type":"function_call_output","call_id":"pending","output":"ok"},{"type":"message","role":"assistant","content":[{"type":"output_text","text":"verified"}]}]}`, store.AttemptCompleted},
 		{"only tools", `{"type":"response.completed","response":{"id":"resp_current","status":"completed","output":[]}}`, "", store.AttemptNeedsAttention},
 		{"commentary", `{"type":"response.completed","response":{"id":"resp_current","output":[{"type":"message","phase":"commentary","content":[{"type":"output_text","text":"checking"}]}]}}`, "", store.AttemptNeedsAttention},
 		{"flat commentary mirror", `{"type":"response.completed","response":{"id":"resp_current","output_text":"checking","output":[{"type":"message","phase":"commentary","content":[{"type":"output_text","text":"checking"}]}]}}`, "", store.AttemptNeedsAttention},
@@ -103,6 +114,13 @@ func TestTurnSettlement(t *testing.T) {
 				if task.Status != store.StatusExecute || meta.Session.LatestResponseID != "resp_prior" || meta.LastFailure == nil || !meta.LastFailure.ToolActive {
 					t.Fatalf("unfinished: status=%s, meta=%+v", task.Status, meta)
 				}
+				// A stale Stop click cannot convert an unconfirmed result into success.
+				if err := harness.runner.Cancel(ctx, harness.username, id); err != nil {
+					t.Fatal(err)
+				}
+				if after := harness.waitForIdle(id); after.State != scenario.want {
+					t.Fatalf("late stop changed %s to %s", scenario.want, after.State)
+				}
 				(&Resumer{Runner: harness.runner}).tick(ctx)
 				harness.waitForIdle(id)
 			}
@@ -126,6 +144,7 @@ func TestRestartRequiresVerifiedTerminal(t *testing.T) {
 		{"foreign", "run_test", "data: {\"event\":\"run.completed\",\"run_id\":\"run_other\",\"completed\":true,\"output\":\"verified\"}\n\n", store.AttemptNeedsAttention},
 		{"conflicting flags", "run_test", "data: {\"event\":\"run.completed\",\"failed\":true,\"completed\":true,\"output\":\"bad\"}\n\n", store.AttemptFailed},
 		{"response", "resp_test", `{"id":"resp_test","status":"completed","output_text":"verified"}`, store.AttemptCompleted},
+		{"stored missing command output", "resp_test", `{"id":"resp_test","status":"completed","output":[{"type":"function_call","call_id":"a","name":"exec_command"},{"type":"function_call","call_id":"b"},{"type":"function_call_output","call_id":"b","output":"ok"},{"type":"message","role":"assistant","content":[{"type":"output_text","text":"checking"}]}]}`, store.AttemptNeedsAttention},
 	} {
 		t.Run(scenario.name, func(t *testing.T) {
 			harness := newHarness(t)

@@ -592,23 +592,29 @@ func (r *Runner) SendMessage(ctx context.Context, username, attemptID, text stri
 func (r *Runner) Cancel(ctx context.Context, username, attemptID string) error {
 	r.targetMu.Lock()
 	defer r.targetMu.Unlock()
+	st, err := r.Stores.Get(username)
+	if err != nil {
+		return err
+	}
+	att, err := st.GetAttempt(ctx, attemptID)
+	if err != nil {
+		return err
+	}
+	// A delayed Stop must not override a failure or a pending safety check.
+	if att.State != store.AttemptRunning && att.State != store.AttemptQueued && att.State != store.AttemptNeedsInput {
+		return nil
+	}
 	r.mu.Lock()
 	rc, ok := r.active[attemptID]
 	r.mu.Unlock()
 	if ok && rc.cancel != nil {
 		rc.cancel()
 	}
-	st, err := r.Stores.Get(username)
-	if err != nil {
+	if err := st.UpdateAttemptState(ctx, attemptID, store.AttemptCompleted); err != nil {
 		return err
 	}
-	_ = st.UpdateAttemptState(ctx, attemptID, store.AttemptCompleted)
 	r.broadcastStateChange(attemptID, store.AttemptCompleted)
-	att, err := st.GetAttempt(ctx, attemptID)
-	if err == nil {
-		_ = r.Board.MaybeAdvanceAfterAttempt(ctx, st, att.TaskID)
-	}
-	return nil
+	return r.Board.MaybeAdvanceAfterAttempt(ctx, st, att.TaskID)
 }
 
 // startLoop kicks off the per-attempt goroutine.

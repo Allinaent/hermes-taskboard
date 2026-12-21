@@ -481,11 +481,13 @@ const chatInputMixin = {
     };
   },
   computed: {
+    canStopAttempt() { return ['queued', 'running', 'needs_input'].includes(this.currentAttempt?.state); },
     chatUploadAccept() { return CHAT_UPLOAD_ACCEPT; },
     selectionKey() { return 'attempt:' + this.$root.state.auth.user?.username + ':' + this.taskId; },
   },
   watch: {
     activeAttemptId(id) {
+      this.confirmStop = false;
       if (id && this.currentAttempt?.task_id === this.taskId) localStorage.setItem(this.selectionKey, id);
     },
   },
@@ -627,7 +629,7 @@ const chatInputMixin = {
       el.style.height = Math.min(el.scrollHeight, max) + 'px';
     },
     async cancelAttempt() {
-      if (!this.activeAttemptId) return;
+      if (!this.activeAttemptId || !this.canStopAttempt) return;
       this.confirmStop = false;
       try { await api('/api/attempts/' + this.activeAttemptId + '/cancel', { method: 'POST' }); }
       catch (e) { toast(t('toast.error', { err: e.message }), 'error'); }
@@ -1032,10 +1034,10 @@ const TaskModal = {
                            ref="imgPicker" style="display:none"
                            @change="onChatImagePick">
                     <button class="primary" :disabled="switchingModel" @click="sendMsg">{{ $t('action.send') }}</button>
-                    <button v-if="!confirmStop" class="danger" @click="confirmStop = true">
+                    <button v-if="canStopAttempt && !confirmStop" class="danger" @click="confirmStop = true">
                       {{ $t('action.stop') }}
                     </button>
-                    <button v-else class="danger" @click="cancelAttempt">
+                    <button v-else-if="canStopAttempt" class="danger" @click="cancelAttempt">
                       {{ $t('action.confirm_stop') }}
                     </button>
                   </div>
@@ -2190,8 +2192,8 @@ const ChatWorkspace = {
             <input v-if="$root.imageUploadEnabled" type="file" :accept="chatUploadAccept" multiple
                    ref="imgPicker" style="display:none" @change="onChatImagePick">
             <button class="primary" :disabled="switchingModel" @click="sendMsg">{{ $t('action.send') }}</button>
-            <button v-if="!confirmStop" class="danger" @click="confirmStop = true">{{ $t('action.stop') }}</button>
-            <button v-else class="danger" @click="cancelAttempt">{{ $t('action.confirm_stop') }}</button>
+            <button v-if="canStopAttempt && !confirmStop" class="danger" @click="confirmStop = true">{{ $t('action.stop') }}</button>
+            <button v-else-if="canStopAttempt" class="danger" @click="cancelAttempt">{{ $t('action.confirm_stop') }}</button>
           </div>
         </div>
       </template>

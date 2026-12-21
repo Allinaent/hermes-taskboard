@@ -279,6 +279,7 @@ export const EventStream = {
       if (status === 'completed') return this.$t('event.tool_completed');
       if (status === 'in_progress') return this.$t('event.tool_running');
       if (status === 'failed') return this.$t('event.tool_failed');
+      if (status === 'unconfirmed') return this.$t('event.tool_unconfirmed');
       return status || '';
     },
     refreshToolDisplay() {
@@ -457,6 +458,19 @@ export const EventStream = {
       // Walk raw events, building semantic messages. Maintain a per-tool-id map.
       const out = [];
       const toolsById = new Map();
+      const pending = new Set();
+      const answered = new Set();
+      let missingResult = false;
+      const observeTool = item => {
+        const id = item.call_id;
+        if (item.type === 'function_call' && !answered.has(id)) pending.add(id);
+        if (item.type === 'function_call_output' && id) {
+          answered.add(id);
+          pending.delete(id);
+          const tool = toolsById.get(id);
+          if (tool && tool.status !== 'failed') tool.status = 'completed';
+        }
+      };
       let assistantBuf = null; // current accumulating assistant bubble
 
       const flushAssistant = () => {
@@ -475,10 +489,22 @@ export const EventStream = {
           } else if (e.event === 'backend_switched') {
             out.push({ kind: 'system', label: e.from_server_id + ' · ' + e.from_model + ' → ' + e.to_server_id + ' · ' + e.to_model, ts: e.ts, key: 'target' + e.seq });
           } else if (e.event === 'run_start') {
+            toolsById.clear();
+            pending.clear();
+            answered.clear();
+            missingResult = false;
             const target = e.model ? ' · ' + e.server_id + ' / ' + e.model : '';
             out.push({ kind: 'system', label: '— run started' + target + ' —', ts: e.ts, key: 'rs' + e.seq });
           } else if (e.event === 'run_end') {
-            out.push({ kind: 'system', label: '— run ended —', ts: e.ts, key: 're' + e.seq });
+            for (const id of pending) {
+              const tool = toolsById.get(id);
+              if (tool && tool.status !== 'failed') tool.status = 'unconfirmed';
+            }
+            if (missingResult) {
+              out.push({ kind: 'abnormal', label: '⚠ ' + this.$t('event.unresolved_tools'), ts: e.ts, key: 're' + e.seq });
+            } else {
+              out.push({ kind: 'system', label: this.$t('event.stream_ended'), ts: e.ts, key: 're' + e.seq });
+            }
           } else if (e.event === 'error') {
             out.push({ kind: 'error', msg: e.msg || 'error', ts: e.ts, key: 'er' + e.seq });
           } else if (e.event === 'abnormal_disconnect') {
@@ -503,6 +529,7 @@ export const EventStream = {
           } else if (e.event === 'empty_response') {
             out.push({ kind: 'abnormal', label: '⚠ 模型返回空结果，未计为完成', detail: 'Taskboard will keep this attempt recoverable.', ts: e.ts, key: 'empty' + e.seq });
           } else if (e.event === 'needs_attention') {
+            if (missingResult) continue;
             const label = e.reason === 'auto_resume_exhausted' ? 'event.exhausted' : 'event.unconfirmed';
             out.push({ kind: 'abnormal', label: '⚠ ' + this.$t(label), detail: e.reason || '', ts: e.ts, key: 'na' + e.seq });
           } else if (e.event === 'response_recovered') {
@@ -512,6 +539,17 @@ export const EventStream = {
         }
         const d = e.data || {};
         const type = d.type || '';
+        if (type === 'response.output_item.added' || type === 'response.output_item.done') {
+          if (d.item) observeTool(d.item);
+        }
+        if (type === 'response.completed') {
+          // The log opens on its last 30 events. The unmatched command can
+          // be much earlier, but its call_id is also in the terminal snapshot.
+          if (Array.isArray(d.response?.output)) {
+            for (const item of d.response.output) if (item) observeTool(item);
+          }
+          missingResult = pending.size > 0;
+        }
         // Accumulate streamed assistant text. Anchor the bubble's timestamp
         // to when the first delta arrived so the time reflects when the
         // assistant started speaking, not when it stopped.
@@ -541,7 +579,7 @@ export const EventStream = {
             key: 't' + id,
           };
           toolsById.set(id, m);
-          toolsById.set(d.item.call_id, m);
+          if (d.item.call_id) toolsById.set(d.item.call_id, m);
           out.push(m);
           continue;
         }
@@ -556,7 +594,7 @@ export const EventStream = {
           }
           continue;
         }
-        if (type === 'response.output_item.added' && d.item && d.item.type === 'function_call_output') {
+        if ((type === 'response.output_item.added' || type === 'response.output_item.done') && d.item && d.item.type === 'function_call_output') {
           const id = d.item.call_id;
           const m = toolsById.get(id);
           const text = extractToolOutput(d.item);
