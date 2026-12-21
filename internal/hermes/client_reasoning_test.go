@@ -93,3 +93,10 @@ func TestQualifiedCustomProviderRemainsCustomQualified(t *testing.T) {
 		t.Fatalf("target=%q provider=%q", model, provider)
 	}
 }
+
+func TestQualifiedCustomProviderWinsOverBareProvider(t *testing.T) {
+	model, provider := qualifiedModelTarget("custom:ding-gpt::gpt-6.3-astra", "ding-gpt")
+	if model != "gpt-6.3-astra" || provider != "custom:ding-gpt" {
+		t.Fatalf("target=%q provider=%q", model, provider)
+	}
+}
