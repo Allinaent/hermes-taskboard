@@ -14,3 +14,13 @@ test('model catalog keeps every advertised Hermes alias and readable root label'
     { id: 'gpt-6-astra', label: 'gpt-6-astra' },
   ]);
 });
+
+test('provider-qualified aliases remain distinct when providers share a model id', () => {
+  assert.deepEqual(modelChoices([
+    { id: 'custom:ding-gpt::gpt-6.3-astra', root: 'gpt-6.3-astra', provider: 'custom:ding-gpt' },
+    { id: 'custom:other::gpt-6.3-astra', root: 'gpt-6.3-astra', provider: 'custom:other' },
+  ]), [
+    { id: 'custom:ding-gpt::gpt-6.3-astra', label: 'gpt-6.3-astra' },
+    { id: 'custom:other::gpt-6.3-astra', label: 'gpt-6.3-astra' },
+  ]);
+});

@@ -1138,7 +1138,7 @@ func (s *Server) hServerModels(w http.ResponseWriter, r *http.Request, id string
 	}
 	ctx, cancel := contextWithTimeout(r.Context(), 5*time.Second)
 	defer cancel()
-	ms, err := client.Models(ctx)
+	ms, err := client.ModelCatalog(ctx)
 	if err != nil {
 		writeErr(w, 502, err)
 		return

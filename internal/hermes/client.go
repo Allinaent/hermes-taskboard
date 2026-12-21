@@ -62,10 +62,11 @@ type HealthStatus struct {
 }
 
 type Model struct {
-	ID     string         `json:"id"`
-	Root   string         `json:"root,omitempty"` // resolved model; ID is the routable alias
-	Object string         `json:"object,omitempty"`
-	Raw    map[string]any `json:"-"`
+	ID       string         `json:"id"`
+	Root     string         `json:"root,omitempty"` // resolved model; ID is the routable alias
+	Object   string         `json:"object,omitempty"`
+	Provider string         `json:"provider,omitempty"`
+	Raw      map[string]any `json:"-"`
 }
 
 // Client talks to one Hermes API server.
@@ -167,6 +168,56 @@ func (c *Client) Models(ctx context.Context) ([]Model, error) {
 		out = append(out, Model{ID: id, Root: root, Object: obj, Raw: m})
 	}
 	return out, nil
+}
+
+// ModelCatalog combines the API route aliases with Hermes' full authenticated
+// provider inventory. /v1/models intentionally exposes only the active profile
+// and model_routes; /api/model/options is the complete picker catalog.
+func (c *Client) ModelCatalog(ctx context.Context) ([]Model, error) {
+	base, err := c.Models(ctx)
+	if err != nil {
+		return nil, err
+	}
+	seen := make(map[string]bool, len(base))
+	for _, m := range base {
+		seen[m.Provider+"\x00"+m.ID] = true
+	}
+	for _, m := range base {
+		seen["\x00"+m.ID] = true
+	}
+	req, err := c.newReq(ctx, "GET", "/api/model/options", nil)
+	if err != nil {
+		return base, nil
+	}
+	resp, err := c.HTTP.Do(req)
+	if err != nil {
+		return base, nil
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode >= 400 {
+		return base, nil
+	}
+	var payload struct {
+		Providers []struct {
+			Slug   string   `json:"slug"`
+			Models []string `json:"models"`
+		} `json:"providers"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&payload); err != nil {
+		return base, nil
+	}
+	for _, provider := range payload.Providers {
+		for _, id := range provider.Models {
+			id = strings.TrimSpace(id)
+			p := strings.TrimSpace(provider.Slug)
+			if id == "" || p == "" || seen[p+"\x00"+id] {
+				continue
+			}
+			base = append(base, Model{ID: p + "::" + id, Root: id, Provider: p})
+			seen[p+"\x00"+id] = true
+		}
+	}
+	return base, nil
 }
 
 // CreateResponse posts to /v1/responses. If Stream=true, the response body is a

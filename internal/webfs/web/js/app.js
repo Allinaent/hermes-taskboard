@@ -373,7 +373,7 @@ const NewTaskModal = {
             <label>{{ $t('field.model') }} <span class="optional">({{ $t('field.optional') }})</span></label>
             <select v-model="form.preferred_model" :disabled="!form.preferred_server">
               <option value="">{{ $t('field.model_default') }}</option>
-              <option v-for="m in selectedModelOptions" :key="m.id" :value="m.id">{{ m.root && m.root !== m.id ? m.root + ' · ' + m.id : (m.root || m.id) }}</option>
+              <option v-for="m in selectedModelOptions" :key="m.id" :value="m.id">{{ m.provider ? m.provider + ' · ' + (m.root || m.id) : (m.root || m.id) }}</option>
             </select>
           </div>
           <div class="form-row">
@@ -909,7 +909,7 @@ const TaskModal = {
               <label>{{ $t('field.model') }} <span class="optional">({{ $t('field.optional') }})</span></label>
               <select v-model="form.preferred_model" :disabled="!form.preferred_server">
                 <option value="">{{ $t('field.model_default') }}</option>
-                <option v-for="m in selectedModelOptions" :key="m.id" :value="m.id">{{ m.root && m.root !== m.id ? m.root + ' · ' + m.id : (m.root || m.id) }}</option>
+                <option v-for="m in selectedModelOptions" :key="m.id" :value="m.id">{{ m.provider ? m.provider + ' · ' + (m.root || m.id) : (m.root || m.id) }}</option>
               </select>
             </div>
             <div class="form-row">
@@ -2150,7 +2150,7 @@ const ChatWorkspace = {
                 <div class="form-row" style="flex:1"><label>{{ $t('field.trigger') }}</label><select v-model="form.trigger_mode"><option value="auto">{{ $t('field.trigger.auto') }}</option><option value="manual">{{ $t('field.trigger.manual') }}</option></select></div>
               </div>
               <div class="form-row"><label>{{ $t('field.server') }}</label><select v-model="form.preferred_server"><option value="">{{ $t('field.auto_load_balance') }}</option><option v-for="s in $root.state.servers" :key="s.id" :value="s.id">{{ s.name || s.id }} · {{ s.model || s.profile || 'hermes-agent' }}</option></select></div>
-              <div class="form-row"><label>{{ $t('field.model') }}</label><select v-model="form.preferred_model" :disabled="!form.preferred_server"><option value="">{{ $t('field.model_default') }}</option><option v-for="m in selectedModelOptions" :key="m.id" :value="m.id">{{ m.root && m.root !== m.id ? m.root + ' · ' + m.id : (m.root || m.id) }}</option></select></div>
+              <div class="form-row"><label>{{ $t('field.model') }}</label><select v-model="form.preferred_model" :disabled="!form.preferred_server"><option value="">{{ $t('field.model_default') }}</option><option v-for="m in selectedModelOptions" :key="m.id" :value="m.id">{{ m.provider ? m.provider + ' · ' + (m.root || m.id) : (m.root || m.id) }}</option></select></div>
               <div class="form-row"><label>{{ $t('field.tags') }}</label><tag-input v-model="form.tags" :placeholder="$t('placeholder.tags')"></tag-input></div>
               <div class="form-row"><label>{{ $t('field.dependencies') }}</label><dependency-picker v-model="form.dependencies" :candidates="depCandidates"></dependency-picker></div>
               <div class="edit-actions">

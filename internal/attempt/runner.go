@@ -296,12 +296,12 @@ func (r *Runner) SwitchAttemptTarget(ctx context.Context, username, attemptID, s
 		}
 		checkCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
 		defer cancel()
-		models, err := client.Models(checkCtx)
+		models, err := client.ModelCatalog(checkCtx)
 		if err != nil {
 			return errors.New("cannot verify backend model list")
 		}
 		// Unknown model names can silently fall back to the gateway default.
-		if !slices.ContainsFunc(models, func(m hermes.Model) bool { return m.ID == model }) {
+		if !slices.ContainsFunc(models, func(m hermes.Model) bool { return m.ID == model || m.Root == model }) {
 			return fmt.Errorf("model %q is not advertised by %s", model, serverID)
 		}
 	}
@@ -379,6 +379,10 @@ func (r *Runner) start(ctx context.Context, username, taskID, serverID, requeste
 	}
 	if requestedModel = strings.TrimSpace(requestedModel); requestedModel != "" {
 		task.PreferredModel = requestedModel
+		if strings.Contains(requestedModel, "::") {
+			parts := strings.SplitN(requestedModel, "::", 2)
+			task.PreferredModel = parts[1]
+		}
 	}
 	cfg := r.Cfg.Snapshot()
 	sv, effModel, err := r.resolveDispatchTarget(ctx, username, task, serverID)
@@ -1116,11 +1120,11 @@ func (r *Runner) selectedModel(ctx context.Context, sv userdir.HermesServer, req
 	}
 	checkCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
-	models, err := client.Models(checkCtx)
+	models, err := client.ModelCatalog(checkCtx)
 	if err != nil {
 		return "", errors.New("cannot verify backend model list")
 	}
-	if !slices.ContainsFunc(models, func(m hermes.Model) bool { return m.ID == requested }) {
+	if !slices.ContainsFunc(models, func(m hermes.Model) bool { return m.ID == requested || m.Root == requested }) {
 		return "", fmt.Errorf("model %q is not advertised by %s", requested, sv.ID)
 	}
 	return requested, nil
