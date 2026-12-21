@@ -182,9 +182,6 @@ func (c *Client) ModelCatalog(ctx context.Context) ([]Model, error) {
 	for _, m := range base {
 		seen[m.Provider+"\x00"+m.ID] = true
 	}
-	for _, m := range base {
-		seen["\x00"+m.ID] = true
-	}
 	req, err := c.newReq(ctx, "GET", "/api/model/options", nil)
 	if err != nil {
 		return base, nil
